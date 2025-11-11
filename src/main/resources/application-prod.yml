@@ -1,0 +1,47 @@
+# 生产环境配置
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:prod-db-server}:${DB_PORT:3306}/baseline?useSSL=true&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${DB_USERNAME:baseline_user}
+    password: ${DB_PASSWORD:change_me}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 生产环境连接池配置
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+# MyBatis-Plus 生产环境配置（不输出 SQL 日志，关闭缓存）
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    cache-enabled: false  # 生产环境建议关闭二级缓存
+
+# JWT 密钥（生产环境，必须使用强密钥，建议通过环境变量配置）
+jwt:
+  secret: ${JWT_SECRET:ProdSecretKeyForJWTTokenGenerationChangeMe123456789}
+
+# 日志配置（生产环境，只记录重要日志）
+logging:
+  level:
+    root: WARN
+    com.company.baseline: INFO
+    org.eclipse.jgit: ERROR
+    org.springframework: WARN
+  # 生产环境建议配置日志文件输出
+  file:
+    name: ${LOG_PATH:/var/log/baseline-bds/application.log}
+    max-size: 100MB
+    max-history: 30
+
+# 基线检测服务配置
+baseline:
+  detect:
+    # 生产环境临时目录（建议使用专用目录）
+    temp-dir: ${TEMP_DIR:/var/tmp/baseline-detect-prod}
+

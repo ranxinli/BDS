@@ -1,0 +1,12 @@
+version: '3.8'
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: baseline-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpwd
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+

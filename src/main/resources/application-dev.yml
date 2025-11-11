@@ -1,0 +1,35 @@
+# 开发环境配置
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: jdbc:mysql://124.223.225.110:3306/baseline?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: root
+    password: root120623
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+# MyBatis-Plus 开发环境配置（输出 SQL 日志）
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+# JWT 密钥（开发环境，请在生产环境使用更安全的密钥）
+jwt:
+  secret: DevSecretKeyForJWTTokenGeneration123456789
+
+# 日志配置（开发环境详细日志）
+logging:
+  level:
+    root: INFO
+    com.company.baseline: DEBUG
+    org.eclipse.jgit: INFO
+    org.springframework.web: DEBUG
+    org.springframework.security: DEBUG
+
+# 基线检测服务配置
+baseline:
+  detect:
+    # 开发环境临时目录（Windows 开发环境）
+    temp-dir: ${java.io.tmpdir:C:/temp/baseline-detect}
+

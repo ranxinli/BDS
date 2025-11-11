@@ -1,0 +1,33 @@
+# UAT 环境配置
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:uat-db-server}:${DB_PORT:3306}/baseline?useSSL=true&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${DB_USERNAME:baseline_user}
+    password: ${DB_PASSWORD:change_me}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+# MyBatis-Plus UAT 环境配置（不输出 SQL 日志）
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+# JWT 密钥（UAT 环境，请使用强密钥）
+jwt:
+  secret: ${JWT_SECRET:UatSecretKeyForJWTTokenGenerationChangeMe123456789}
+
+# 日志配置（UAT 环境）
+logging:
+  level:
+    root: INFO
+    com.company.baseline: INFO
+    org.eclipse.jgit: WARN
+
+# 基线检测服务配置
+baseline:
+  detect:
+    # UAT 环境临时目录
+    temp-dir: ${TEMP_DIR:/var/tmp/baseline-detect-uat}
+
