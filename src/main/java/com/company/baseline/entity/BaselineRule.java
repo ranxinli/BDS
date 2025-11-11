@@ -69,6 +69,28 @@ public class BaselineRule {
      * 示例：true、false、none、特定字符串等
      */
     private String configValue;
+
+    /**
+     * 匹配类型
+     * 可选值：
+     * - EQUALS（默认）：等值匹配，使用 configValue 进行比较
+     * - REGEX：正则匹配，正则表达式存于 matchParam
+     * - IN_LIST：值在列表中，列表存于 matchParam（建议 JSON 数组）
+     * - RANGE：数值区间，区间定义存于 matchParam（建议 JSON）
+     * - VERSION_RANGE：版本范围（可与 versionRange 配合或由 matchParam 定义）
+     * - 自定义：后续扩展的匹配类型
+     */
+    private String matchType;
+
+    /**
+     * 匹配参数
+     * 按 matchType 解析：
+     * - REGEX：存正则表达式（可扩展 flags）
+     * - IN_LIST：JSON 数组，如 ["1","2","3"]
+     * - RANGE：JSON，如 {"min":1,"max":100,"inclusiveMin":true,"inclusiveMax":false}
+     * - 自定义：自定义 JSON 结构
+     */
+    private String matchParam;
     
     /**
      * 创建人

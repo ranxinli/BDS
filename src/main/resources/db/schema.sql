@@ -2,73 +2,70 @@ CREATE DATABASE IF NOT EXISTS baseline CHARACTER SET utf8mb4 COLLATE utf8mb4_gen
 USE baseline;
 
 CREATE TABLE baseline_rule (
-  rule_id VARCHAR(64) PRIMARY KEY,
-  rule_level VARCHAR(32),
-  component_name VARCHAR(128),
-  version_range VARCHAR(64),
-  check_type VARCHAR(32),
-  config_key VARCHAR(128),
-  config_value TEXT,
-  create_user VARCHAR(64),
-  create_time DATETIME,
-  update_user VARCHAR(64),
-  update_time DATETIME
+  rule_id VARCHAR(64) PRIMARY KEY COMMENT '规则唯一标识',
+  rule_level VARCHAR(32) COMMENT '规则级别/风险等级：high/medium/low',
+  component_name VARCHAR(128) COMMENT '组件名称（artifactId），component 类型用于匹配依赖',
+  version_range VARCHAR(64) COMMENT '版本范围（如 [2.17.0,)），用于组件或版本型匹配',
+  check_type VARCHAR(32) COMMENT '检查类型：component(组件版本)/config(配置项)',
+  config_key VARCHAR(128) COMMENT '配置键（拍平后的点号路径）',
+  config_value TEXT COMMENT '配置期望值（match_type=EQUALS 时使用）',
+  -- 匹配类型：EQUALS（默认）/REGEX/IN_LIST/RANGE/VERSION_RANGE/自定义类型
+  match_type VARCHAR(32) COMMENT '匹配类型：EQUALS/REGEX/IN_LIST/RANGE/VERSION_RANGE/自定义',
+  -- 匹配参数：按 match_type 解析；REGEX=正则表达式；IN_LIST=JSON数组；RANGE=区间JSON；自定义类型可自定义JSON
+  match_param TEXT COMMENT '匹配参数：按 match_type 解析（REGEX/IN_LIST/RANGE/自定义JSON）',
+  create_user VARCHAR(64) COMMENT '创建人',
+  create_time DATETIME COMMENT '创建时间',
+  update_user VARCHAR(64) COMMENT '更新人',
+  update_time DATETIME COMMENT '更新时间'
 );
 
 CREATE TABLE user_info (
-  user_id VARCHAR(64) PRIMARY KEY,
-  user_name VARCHAR(64),
-  pass_word VARCHAR(256),
-  phone VARCHAR(32),
-  role VARCHAR(32),
-  create_time DATETIME,
-  create_user VARCHAR(64)
+  user_id VARCHAR(64) PRIMARY KEY COMMENT '用户ID',
+  user_name VARCHAR(64) COMMENT '用户名',
+  pass_word VARCHAR(256) COMMENT '密码（MD5摘要）',
+  phone VARCHAR(32) COMMENT '手机号',
+  role VARCHAR(32) COMMENT '角色（如 ADMIN/USER）',
+  create_time DATETIME COMMENT '创建时间',
+  create_user VARCHAR(64) COMMENT '创建人'
 );
 
 CREATE TABLE detection_result (
-  result_id VARCHAR(64) PRIMARY KEY,
-  project_id VARCHAR(64),
-  env VARCHAR(32),
-  audit_id VARCHAR(64),
-  risk_level VARCHAR(16),
-  detect_time DATETIME,
-  trigger_user VARCHAR(64),
-  trigger_type VARCHAR(32)
+  result_id VARCHAR(64) PRIMARY KEY COMMENT '检测结果ID',
+  project_id VARCHAR(64) COMMENT '项目ID/检测对象ID',
+  env VARCHAR(32) COMMENT '环境标识（如 dev/uat/prod）',
+  audit_id VARCHAR(64) COMMENT '审计ID（一次检测的唯一编号）',
+  risk_level VARCHAR(16) COMMENT '整体风险等级（high/medium/low/none）',
+  detect_time DATETIME COMMENT '检测时间',
+  trigger_user VARCHAR(64) COMMENT '触发用户',
+  trigger_type VARCHAR(32) COMMENT '触发类型（如 CI/Manual）'
 );
 
 CREATE TABLE violation_detail (
-  detail_id VARCHAR(64) PRIMARY KEY,
-  result_id VARCHAR(64),
-  rule_id VARCHAR(64),
-  config_key VARCHAR(128),
-  expected_value TEXT,
-  actual_value TEXT,
-  violation_desc TEXT
+  detail_id VARCHAR(64) PRIMARY KEY COMMENT '违规明细ID',
+  result_id VARCHAR(64) COMMENT '关联的检测结果ID',
+  rule_id VARCHAR(64) COMMENT '命中的规则ID',
+  config_key VARCHAR(128) COMMENT '配置键/检查项',
+  expected_value TEXT COMMENT '期望值/版本范围',
+  actual_value TEXT COMMENT '实际值/实际版本',
+  violation_desc TEXT COMMENT '违规描述'
 );
 
 CREATE TABLE detected_component (
-  component_id VARCHAR(64) PRIMARY KEY,
-  project_id VARCHAR(64),
-  component_name VARCHAR(128),
-  version VARCHAR(64),
-  source VARCHAR(128),
-  detect_time DATETIME
+  component_id VARCHAR(64) PRIMARY KEY COMMENT '组件记录ID',
+  project_id VARCHAR(64) COMMENT '项目ID/检测对象ID',
+  component_name VARCHAR(128) COMMENT '组件名称（artifactId）',
+  version VARCHAR(64) COMMENT '组件版本',
+  source VARCHAR(128) COMMENT '来源（如 Maven POM）',
+  detect_time DATETIME COMMENT '识别时间'
 );
 
-CREATE TABLE audit_log (
-  log_id VARCHAR(64) PRIMARY KEY,
-  operate_type VARCHAR(64),
-  operate_user VARCHAR(64),
-  operate_content TEXT,
-  operate_time DATETIME,
-  ip VARCHAR(64)
-);
+
 
 -- Seed test users (BCrypt passwords)
 -- Password for both users: admin123 / user123 respectively
 INSERT INTO user_info (user_id, user_name, pass_word, phone, role, create_time, create_user) VALUES
-  ('u-admin-001', 'admin', '$2a$10$Q9vM3qv6d2s2p8c5p9o8lO4qkqVn2T0x1wGxw8yQpNw3Cj7bW1b5y', '13800000000', 'ADMIN', NOW(), 'system'),
-  ('u-user-001', 'user', '$2a$10$k0xVQdWQ1sK8iOQzv8eGNeY8kKxwXh7g1Gzqz2m7S8b9n4LhJ5FZ2', '13900000000', 'USER', NOW(), 'system');
+  ('u-admin-001', 'admin', 'e10adc3949ba59abbe56e057f20f883e', '13800000000', 'ADMIN', NOW(), 'system'),
+  ('u-user-001', 'user', 'e10adc3949ba59abbe56e057f20f883e', '13900000000', 'USER', NOW(), 'system');
 
 -- Baseline rules samples
 -- 1) Redis must enable TLS
