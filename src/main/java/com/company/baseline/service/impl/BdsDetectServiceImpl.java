@@ -10,6 +10,8 @@ import com.company.baseline.mapper.DetectedComponentMapper;
 import com.company.baseline.mapper.DetectionResultMapper;
 import com.company.baseline.mapper.ViolationDetailMapper;
 import com.company.baseline.service.BdsDetectService;
+import com.company.baseline.dto.DetectResponse;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
 import org.eclipse.jgit.api.Git;
@@ -45,6 +47,7 @@ import java.util.Properties;
  */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class BdsDetectServiceImpl implements BdsDetectService {
 
     private final BaselineRuleMapper baselineRuleMapper;
@@ -60,15 +63,6 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     @Value("${baseline.detect.temp-dir:${java.io.tmpdir:/tmp}}")
     private String tempDirPath;
 
-    public BdsDetectServiceImpl(BaselineRuleMapper baselineRuleMapper,
-                               DetectionResultMapper detectionResultMapper,
-                               ViolationDetailMapper violationDetailMapper,
-                               DetectedComponentMapper detectedComponentMapper) {
-        this.baselineRuleMapper = baselineRuleMapper;
-        this.detectionResultMapper = detectionResultMapper;
-        this.violationDetailMapper = violationDetailMapper;
-        this.detectedComponentMapper = detectedComponentMapper;
-    }
 
     /**
      * 基线检测主流程
@@ -84,7 +78,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      *  - 返回前端需要的检测摘要
      */
     @Override
-    public Map<String, Object> detect(String gitPath, String branch) {
+    public DetectResponse detect(String gitPath, String branch) {
         String auditId = "audit-" + System.currentTimeMillis();
         String projectId = UUID.randomUUID().toString();
         Path workDir = null;
@@ -101,10 +95,12 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             
             if (isMultiModule) {
                 log.info("Detected multi-module project, processing each module separately");
-                return detectMultiModule(workDir, auditId, projectId);
+                Map<String, Object> result = detectMultiModule(workDir, auditId, projectId);
+                return convertToDetectResponse(result);
             } else {
                 log.info("Detected single module project");
-                return detectSingleModule(workDir, auditId, projectId);
+                Map<String, Object> result = detectSingleModule(workDir, auditId, projectId);
+                return convertToDetectResponse(result);
             }
         } catch (Exception e) {
             log.error("Detect failed", e);
@@ -287,14 +283,28 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         // 9) 入库
         String resultId = persistDetectionResults(projectId, auditId, riskLevel, detectedComponents, violations);
 
-        // 10) 组装返回结构
+        // 10) 组装返回结构（统一格式：将单体项目视为只有一个模块的多模块项目）
         Map<String, Object> resp = new HashMap<>();
         resp.put("auditId", auditId);
         resp.put("projectType", "single");
-        resp.put("detectedComponents", detectedComponents);
-        resp.put("violationResults", violations);
-        resp.put("riskLevel", riskLevel);
-        resp.put("action", actionForRisk(riskLevel));
+        resp.put("overallRiskLevel", riskLevel);
+        resp.put("overallAction", actionForRisk(riskLevel));
+        resp.put("moduleCount", 1);
+        resp.put("totalComponents", detectedComponents.size());
+        resp.put("totalViolations", violations.size());
+        
+        // 构建单个模块结果
+        Map<String, Object> moduleResult = new HashMap<>();
+        moduleResult.put("moduleName", "root"); // 单体项目使用 "root" 作为模块名
+        moduleResult.put("modulePath", workDir.toString());
+        moduleResult.put("riskLevel", riskLevel);
+        moduleResult.put("action", actionForRisk(riskLevel));
+        moduleResult.put("componentCount", detectedComponents.size());
+        moduleResult.put("violationCount", violations.size());
+        moduleResult.put("components", detectedComponents);
+        moduleResult.put("violations", violations);
+        
+        resp.put("moduleResults", List.of(moduleResult));
         return resp;
     }
 
@@ -1621,6 +1631,165 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /**
+     * 将 Map 格式的检测结果转换为 DetectResponse DTO（统一格式）
+     * 
+     * @param resultMap 检测结果 Map（来自 detectSingleModule 或 detectMultiModule）
+     * @return DetectResponse DTO
+     */
+    @SuppressWarnings("unchecked")
+    private DetectResponse convertToDetectResponse(Map<String, Object> resultMap) {
+        DetectResponse response = new DetectResponse();
+        
+        // 基本信息
+        response.setAuditId((String) resultMap.get("auditId"));
+        response.setProjectType((String) resultMap.get("projectType"));
+        response.setOverallRiskLevel((String) resultMap.get("overallRiskLevel"));
+        response.setOverallAction((String) resultMap.get("overallAction"));
+        
+        // 兼容旧格式（单体项目可能使用 riskLevel 和 action）
+        if (response.getOverallRiskLevel() == null) {
+            response.setOverallRiskLevel((String) resultMap.get("riskLevel"));
+        }
+        if (response.getOverallAction() == null) {
+            response.setOverallAction((String) resultMap.get("action"));
+        }
+        
+        // 统计信息
+        Object moduleCountObj = resultMap.get("moduleCount");
+        if (moduleCountObj != null) {
+            response.setModuleCount(moduleCountObj instanceof Integer ? (Integer) moduleCountObj : Integer.valueOf(moduleCountObj.toString()));
+        } else {
+            response.setModuleCount(1); // 单体项目默认为1
+        }
+        
+        Object totalComponentsObj = resultMap.get("totalComponents");
+        if (totalComponentsObj != null) {
+            response.setTotalComponents(totalComponentsObj instanceof Integer ? (Integer) totalComponentsObj : Integer.valueOf(totalComponentsObj.toString()));
+        } else {
+            // 单体项目：从 detectedComponents 计算
+            List<Map<String, Object>> detectedComponents = (List<Map<String, Object>>) resultMap.get("detectedComponents");
+            response.setTotalComponents(detectedComponents != null ? detectedComponents.size() : 0);
+        }
+        
+        Object totalViolationsObj = resultMap.get("totalViolations");
+        if (totalViolationsObj != null) {
+            response.setTotalViolations(totalViolationsObj instanceof Integer ? (Integer) totalViolationsObj : Integer.valueOf(totalViolationsObj.toString()));
+        } else {
+            // 单体项目：从 violationResults 计算
+            List<Map<String, Object>> violations = (List<Map<String, Object>>) resultMap.get("violationResults");
+            response.setTotalViolations(violations != null ? violations.size() : 0);
+        }
+        
+        // 模块结果列表
+        List<Map<String, Object>> moduleResultsMap = (List<Map<String, Object>>) resultMap.get("moduleResults");
+        if (moduleResultsMap != null) {
+            List<DetectResponse.ModuleResult> moduleResults = new ArrayList<>();
+            for (Map<String, Object> moduleMap : moduleResultsMap) {
+                DetectResponse.ModuleResult moduleResult = new DetectResponse.ModuleResult();
+                moduleResult.setModuleName((String) moduleMap.get("moduleName"));
+                moduleResult.setModulePath((String) moduleMap.get("modulePath"));
+                moduleResult.setRiskLevel((String) moduleMap.get("riskLevel"));
+                moduleResult.setAction((String) moduleMap.get("action"));
+                
+                Object componentCountObj = moduleMap.get("componentCount");
+                if (componentCountObj != null) {
+                    moduleResult.setComponentCount(componentCountObj instanceof Integer ? (Integer) componentCountObj : Integer.valueOf(componentCountObj.toString()));
+                }
+                
+                Object violationCountObj = moduleMap.get("violationCount");
+                if (violationCountObj != null) {
+                    moduleResult.setViolationCount(violationCountObj instanceof Integer ? (Integer) violationCountObj : Integer.valueOf(violationCountObj.toString()));
+                }
+                
+                // 转换组件列表
+                List<Map<String, Object>> componentsMap = (List<Map<String, Object>>) moduleMap.get("components");
+                if (componentsMap == null) {
+                    componentsMap = (List<Map<String, Object>>) moduleMap.get("detectedComponents");
+                }
+                if (componentsMap != null) {
+                    List<DetectResponse.ComponentInfo> components = new ArrayList<>();
+                    for (Map<String, Object> compMap : componentsMap) {
+                        DetectResponse.ComponentInfo component = new DetectResponse.ComponentInfo();
+                        component.setName((String) compMap.get("name"));
+                        component.setVersion((String) compMap.get("version"));
+                        component.setSource((String) compMap.get("source"));
+                        component.setModule((String) compMap.get("module"));
+                        components.add(component);
+                    }
+                    moduleResult.setComponents(components);
+                }
+                
+                // 转换违规项列表
+                List<Map<String, Object>> violationsMap = (List<Map<String, Object>>) moduleMap.get("violations");
+                if (violationsMap == null) {
+                    violationsMap = (List<Map<String, Object>>) moduleMap.get("violationResults");
+                }
+                if (violationsMap != null) {
+                    List<DetectResponse.ViolationInfo> violations = new ArrayList<>();
+                    for (Map<String, Object> violMap : violationsMap) {
+                        DetectResponse.ViolationInfo violation = new DetectResponse.ViolationInfo();
+                        violation.setRuleId((String) violMap.get("ruleId"));
+                        violation.setConfigKey((String) violMap.get("configKey"));
+                        violation.setExpectedValue((String) violMap.get("expectedValue"));
+                        violation.setActualValue((String) violMap.get("actualValue"));
+                        violation.setRiskLevel((String) violMap.get("riskLevel"));
+                        violation.setViolationDesc((String) violMap.get("violationDesc"));
+                        violation.setModule((String) violMap.get("module"));
+                        violations.add(violation);
+                    }
+                    moduleResult.setViolations(violations);
+                }
+                
+                moduleResults.add(moduleResult);
+            }
+            response.setModuleResults(moduleResults);
+        } else {
+            // 单体项目：从 detectedComponents 和 violationResults 构建单个模块结果
+            DetectResponse.ModuleResult moduleResult = new DetectResponse.ModuleResult();
+            moduleResult.setModuleName("root");
+            moduleResult.setRiskLevel(response.getOverallRiskLevel());
+            moduleResult.setAction(response.getOverallAction());
+            moduleResult.setComponentCount(response.getTotalComponents());
+            moduleResult.setViolationCount(response.getTotalViolations());
+            
+            // 转换组件列表
+            List<Map<String, Object>> detectedComponents = (List<Map<String, Object>>) resultMap.get("detectedComponents");
+            if (detectedComponents != null) {
+                List<DetectResponse.ComponentInfo> components = new ArrayList<>();
+                for (Map<String, Object> compMap : detectedComponents) {
+                    DetectResponse.ComponentInfo component = new DetectResponse.ComponentInfo();
+                    component.setName((String) compMap.get("name"));
+                    component.setVersion((String) compMap.get("version"));
+                    component.setSource((String) compMap.get("source"));
+                    components.add(component);
+                }
+                moduleResult.setComponents(components);
+            }
+            
+            // 转换违规项列表
+            List<Map<String, Object>> violations = (List<Map<String, Object>>) resultMap.get("violationResults");
+            if (violations != null) {
+                List<DetectResponse.ViolationInfo> violationInfos = new ArrayList<>();
+                for (Map<String, Object> violMap : violations) {
+                    DetectResponse.ViolationInfo violation = new DetectResponse.ViolationInfo();
+                    violation.setRuleId((String) violMap.get("ruleId"));
+                    violation.setConfigKey((String) violMap.get("configKey"));
+                    violation.setExpectedValue((String) violMap.get("expectedValue"));
+                    violation.setActualValue((String) violMap.get("actualValue"));
+                    violation.setRiskLevel((String) violMap.get("riskLevel"));
+                    violation.setViolationDesc((String) violMap.get("violationDesc"));
+                    violationInfos.add(violation);
+                }
+                moduleResult.setViolations(violationInfos);
+            }
+            
+            response.setModuleResults(List.of(moduleResult));
+        }
+        
+        return response;
     }
 }
 

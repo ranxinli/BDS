@@ -89,37 +89,5 @@ public class BaselineRule {
      * 更新时间
      */
     private LocalDateTime updateTime;
-
-    public void setCreateTime(LocalDateTime createTime) {
-        this.createTime = createTime;
-    }
-
-    public void setCreateUser(String createUser) {
-        this.createUser = createUser;
-    }
-
-    // Getter methods
-    public String getRuleId() { return ruleId; }
-    public String getRuleLevel() { return ruleLevel; }
-    public String getComponentName() { return componentName; }
-    public String getVersionRange() { return versionRange; }
-    public String getCheckType() { return checkType; }
-    public String getConfigKey() { return configKey; }
-    public String getConfigValue() { return configValue; }
-    public String getCreateUser() { return createUser; }
-    public LocalDateTime getCreateTime() { return createTime; }
-    public String getUpdateUser() { return updateUser; }
-    public LocalDateTime getUpdateTime() { return updateTime; }
-
-    // Setter methods
-    public void setRuleId(String ruleId) { this.ruleId = ruleId; }
-    public void setRuleLevel(String ruleLevel) { this.ruleLevel = ruleLevel; }
-    public void setComponentName(String componentName) { this.componentName = componentName; }
-    public void setVersionRange(String versionRange) { this.versionRange = versionRange; }
-    public void setCheckType(String checkType) { this.checkType = checkType; }
-    public void setConfigKey(String configKey) { this.configKey = configKey; }
-    public void setConfigValue(String configValue) { this.configValue = configValue; }
-    public void setUpdateUser(String updateUser) { this.updateUser = updateUser; }
-    public void setUpdateTime(LocalDateTime updateTime) { this.updateTime = updateTime; }
 }
 

@@ -1,11 +1,11 @@
 package com.company.baseline.service;
 
-import java.util.Map;
+import com.company.baseline.dto.DetectResponse;
 
 public interface BdsDetectService {
     /**
-     * 基线检测主入口，返回检测结果摘要
+     * 基线检测主入口，返回检测结果摘要（统一格式，兼容单体项目和多模块项目）
      */
-    Map<String, Object> detect(String gitPath, String branch);
+    DetectResponse detect(String gitPath, String branch);
 }
 

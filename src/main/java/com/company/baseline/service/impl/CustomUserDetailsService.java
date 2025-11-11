@@ -3,6 +3,7 @@ package com.company.baseline.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.company.baseline.entity.UserInfo;
 import com.company.baseline.mapper.UserInfoMapper;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
@@ -15,13 +16,11 @@ import java.util.Collection;
 import java.util.List;
 
 @Service
+@RequiredArgsConstructor
 public class CustomUserDetailsService implements UserDetailsService {
 
     private final UserInfoMapper userInfoMapper;
 
-    public CustomUserDetailsService(UserInfoMapper userInfoMapper) {
-        this.userInfoMapper = userInfoMapper;
-    }
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
