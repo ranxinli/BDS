@@ -3,21 +3,20 @@ USE baseline;
 
 CREATE TABLE baseline_rule (
   rule_id VARCHAR(64) PRIMARY KEY COMMENT '规则唯一标识',
-  rule_level VARCHAR(32) COMMENT '规则级别/风险等级：high/medium/low',
-  component_name VARCHAR(128) COMMENT '组件名称（artifactId），component 类型用于匹配依赖',
-  version_range VARCHAR(64) COMMENT '版本范围（如 [2.17.0,)），用于组件或版本型匹配',
-  check_type VARCHAR(32) COMMENT '检查类型：component(组件版本)/config(配置项)',
-  config_key VARCHAR(128) COMMENT '配置键（拍平后的点号路径）',
-  config_value TEXT COMMENT '配置期望值（match_type=EQUALS 时使用）',
-  -- 匹配类型：EQUALS（默认）/REGEX/IN_LIST/RANGE/VERSION_RANGE/自定义类型
-  match_type VARCHAR(32) COMMENT '匹配类型：EQUALS/REGEX/IN_LIST/RANGE/VERSION_RANGE/自定义',
-  -- 匹配参数：按 match_type 解析；REGEX=正则表达式；IN_LIST=JSON数组；RANGE=区间JSON；自定义类型可自定义JSON
-  match_param TEXT COMMENT '匹配参数：按 match_type 解析（REGEX/IN_LIST/RANGE/自定义JSON）',
-  create_user VARCHAR(64) COMMENT '创建人',
-  create_time DATETIME COMMENT '创建时间',
-  update_user VARCHAR(64) COMMENT '更新人',
-  update_time DATETIME COMMENT '更新时间'
-);
+  rule_level VARCHAR(32) COMMENT '规则级别：high / medium / low',
+  check_type VARCHAR(32) COMMENT '检查类型：component(组件版本) / config(配置项)',
+  component_name VARCHAR(128) COMMENT '组件名称（artifactId），component检查使用',
+  config_key VARCHAR(256) COMMENT '配置项键名（点号路径），config检查使用',
+
+  match_type VARCHAR(32) COMMENT '匹配类型：EQUALS / REGEX / IN_LIST / RANGE / VERSION_RANGE / CUSTOM',
+  match_param JSON COMMENT '匹配参数（格式随 match_type 而变）',
+
+  create_user VARCHAR(64),
+  create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+  update_user VARCHAR(64),
+  update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) COMMENT='组件与配置基线规则表';
+
 
 CREATE TABLE user_info (
   user_id VARCHAR(64) PRIMARY KEY COMMENT '用户ID',
@@ -59,127 +58,47 @@ CREATE TABLE detected_component (
   detect_time DATETIME COMMENT '识别时间'
 );
 
-
-
--- Seed test users (BCrypt passwords)
--- Password for both users: admin123 / user123 respectively
+-- 插入测试用户数据
+-- admin 密码: 123456 (MD5: e10adc3949ba59abbe56e057f20f883e)
+-- user 密码: user123 (MD5: 6ad14ba9986e3615423dfca256d04e3f)
 INSERT INTO user_info (user_id, user_name, pass_word, phone, role, create_time, create_user) VALUES
   ('u-admin-001', 'admin', 'e10adc3949ba59abbe56e057f20f883e', '13800000000', 'ADMIN', NOW(), 'system'),
-  ('u-user-001', 'user', 'e10adc3949ba59abbe56e057f20f883e', '13900000000', 'USER', NOW(), 'system');
+  ('u-user-001', 'user', '6ad14ba9986e3615423dfca256d04e3f', '13900000000', 'USER', NOW(), 'system');
 
--- Baseline rules samples
--- 1) Redis must enable TLS
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-redis-001', 'high', 'redis', NULL, 'config', 'redis.tls.enabled', 'true', 'system', NOW());
-
--- 2) Spring Boot actuator must be disabled in prod
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sb-001', 'medium', 'spring-boot', NULL, 'config', 'management.endpoints.web.exposure.include', 'none', 'system', NOW());
-
--- 3) log4j2 dependency version range (example)
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-log4j-001', 'high', 'log4j-core', '[2.17.0,)', 'component', NULL, NULL, 'system', NOW());
+INSERT INTO baseline_rule (
+    rule_id, rule_level, check_type, component_name, match_type, match_param, create_user
+) VALUES
+      ('rule_comp_log4j', 'high', 'component', 'log4j-core', 'VERSION_RANGE', '"[2.17.0,)"', 'admin'),
+      ('rule_comp_fastjson', 'high', 'component', 'fastjson', 'VERSION_RANGE', '"[1.2.83,)"', 'admin'),
+      ('rule_comp_spring', 'medium', 'component', 'spring-boot', 'VERSION_RANGE', '"[2.7.0,3.2.0)"', 'admin');
 
 
--- Common component baseline rules (market popular versions)
--- Spring Boot starters >= 3.0.0
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sb-web-001', 'medium', 'spring-boot-starter-web', '[3.0.0,)', 'component', NULL, NULL, 'system', NOW());
+INSERT INTO baseline_rule (
+    rule_id, rule_level, check_type, config_key, match_type, match_param, create_user
+) VALUES
+      ('rule_cfg_log_level', 'medium', 'config', 'logging.level.root', 'IN_LIST', '["INFO","WARN","ERROR"]', 'admin'),
+      ('rule_cfg_debug', 'low', 'config', 'app.debug', 'EQUALS', '"false"', 'admin'),
+      ('rule_cfg_server_port', 'medium', 'config', 'server.port', 'RANGE', '{"min":8080,"max":9000}', 'admin'),
+      ('rule_cfg_datasource_url', 'high', 'config', 'spring.datasource.url', 'REGEX', '"jdbc:mysql://.+"', 'admin');
 
--- Spring Boot Validation
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sb-val-001', 'medium', 'spring-boot-starter-validation', '[3.0.0,)', 'component', NULL, NULL, 'system', NOW());
 
--- Spring Security
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sb-sec-001', 'medium', 'spring-boot-starter-security', '[3.0.0,)', 'component', NULL, NULL, 'system', NOW());
+INSERT INTO baseline_rule (
+    rule_id, rule_level, check_type, component_name, config_key, match_type, match_param, create_user
+) VALUES
+-- ✅ 精确匹配（配置项，要求 app.debug=false）
+('cfg_001', 'low', 'config', NULL, 'app.debug', 'EQUALS', '"false"', 'admin'),
 
--- Spring Cloud 2022.0.3 and above
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sc-lb-001', 'medium', 'spring-cloud-loadbalancer', '[2022.0.3,)', 'component', NULL, NULL, 'system', NOW());
+-- ✅ 正则匹配（配置项，日志文件路径）
+('cfg_002', 'medium', 'config', NULL, 'logging.file.name', 'REGEX', '".*\\.log$"', 'admin'),
 
--- Spring Cloud Alibaba Nacos Discovery >= 2022.0.0.0-RC2
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sca-nacos-001', 'medium', 'spring-cloud-starter-alibaba-nacos-discovery', '[2022.0.0.0-RC2,)', 'component', NULL, NULL, 'system', NOW());
+-- ✅ 枚举匹配（配置项，日志级别）
+('cfg_003', 'medium', 'config', NULL, 'logging.level.root', 'IN_LIST', '["INFO","WARN","ERROR"]', 'admin'),
 
--- MyBatis-Plus >= 3.5.3.1
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-mp-001', 'medium', 'mybatis-plus-boot-starter', '[3.5.3.1,)', 'component', NULL, NULL, 'system', NOW());
+-- ✅ 数值范围（配置项，端口范围）
+('cfg_004', 'medium', 'config', NULL, 'server.port', 'RANGE', '{"min":8000,"max":9000}', 'admin'),
 
--- MySQL Connector/J >= 8.0.33
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-mysql-001', 'high', 'mysql-connector-j', '[8.0.33,)', 'component', NULL, NULL, 'system', NOW());
+-- ✅ 版本范围（组件）
+('comp_001', 'high', 'component', 'log4j-core', NULL, 'VERSION_RANGE', '"[2.17.0,)"', 'admin'),
 
--- Redisson Spring Boot Starter >= 3.23.0
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-redisson-001', 'medium', 'redisson-spring-boot-starter', '[3.23.0,)', 'component', NULL, NULL, 'system', NOW());
-
--- Fastjson2 >= 2.0.36
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-fjson2-001', 'high', 'fastjson2', '[2.0.36,)', 'component', NULL, NULL, 'system', NOW());
-
--- ShardingSphere JDBC Core >= 5.3.2
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-ss-001', 'medium', 'shardingsphere-jdbc-core', '[5.3.2,)', 'component', NULL, NULL, 'system', NOW());
-
--- JJWT >= 0.11.5
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-jjwt-001', 'medium', 'jjwt-api', '[0.11.5,)', 'component', NULL, NULL, 'system', NOW());
-
--- Config baselines
--- Springdoc API docs disabled in prod
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-sd-docs-001', 'low', NULL, NULL, 'config', 'springdoc.api-docs.enabled', 'false', 'system', NOW());
-
--- Actuator health/open endpoints not exposed by default
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-actuator-002', 'medium', NULL, NULL, 'config', 'management.endpoints.web.exposure.include', 'none', 'system', NOW());
-
--- Disable JPA Open-In-View (if applicable)
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('rule-jpa-oiv-001', 'low', NULL, NULL, 'config', 'spring.jpa.open-in-view', 'false', 'system', NOW());
-
--- MyBatis-Plus 配置项规则示例
--- 注意：version_range 字段的使用说明：
--- 1. 对于 checkType = "component" 的规则，version_range 表示组件版本要求
--- 2. 对于 checkType = "config" 的规则：
---    - 如果 version_range 不为空，表示该配置项规则仅适用于该版本范围的组件
---    - 如果 version_range 为空，表示该配置项规则适用于所有版本（版本通用）
-
--- MyBatis-Plus 配置项规则（版本特定：仅适用于 3.5.3 及以上版本）
--- 关闭控制台 Banner（仅适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1001', 'low', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.global-config.banner', 'false', 'system', NOW());
-
--- 驼峰与下划线自动映射（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1002', 'medium', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.configuration.map-underscore-to-camel-case', 'true', 'system', NOW());
-
--- 关闭二级缓存（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1003', 'medium', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.configuration.cache-enabled', 'false', 'system', NOW());
-
--- 主键策略统一为 ASSIGN_ID（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1004', 'medium', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.global-config.db-config.id-type', 'assign_id', 'system', NOW());
-
--- 逻辑删除字段约定（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1005', 'low', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.global-config.db-config.logic-delete-field', 'deleted', 'system', NOW());
-
--- 逻辑删除值（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1006', 'low', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.global-config.db-config.logic-delete-value', '1', 'system', NOW());
-
--- 逻辑未删除值（适用于 3.5.3+）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1007', 'low', 'mybatis-plus-boot-starter', '[3.5.3,)', 'config', 'mybatis-plus.global-config.db-config.logic-not-delete-value', '0', 'system', NOW());
-
--- Mapper XML 位置约定（版本通用，适用于所有版本）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1008', 'low', 'mybatis-plus-boot-starter', NULL, 'config', 'mybatis-plus.mapper-locations', 'classpath*:mapper/**/*.xml', 'system', NOW());
-
--- 生产环境关闭 SQL 日志（版本通用）
-INSERT INTO baseline_rule (rule_id, rule_level, component_name, version_range, check_type, config_key, config_value, create_user, create_time)
-VALUES ('mp-rule-1009', 'low', 'mybatis-plus-boot-starter', NULL, 'config', 'mybatis-plus.configuration.log-impl', 'org.apache.ibatis.logging.nologging.NoLoggingImpl', 'system', NOW());
-
+-- ✅ 自定义匹配（配置项，自定义类型端口检测）
+('cfg_005', 'custom', 'config', NULL, 'server.port', 'CUSTOM', '{"type":"portCheck","allowRange":[8080,9000],"required":true}', 'admin');

@@ -1,6 +1,7 @@
 package com.company.baseline.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.company.baseline.Executors.BaselineThreadPool;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.entity.DetectedComponent;
 import com.company.baseline.entity.DetectionResult;
@@ -11,6 +12,7 @@ import com.company.baseline.mapper.DetectionResultMapper;
 import com.company.baseline.mapper.ViolationDetailMapper;
 import com.company.baseline.service.BdsDetectService;
 import com.company.baseline.dto.DetectResponse;
+import com.company.baseline.util.RuleMatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
@@ -32,6 +34,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.stream.Collectors;
 import java.util.Properties;
 
@@ -49,6 +53,8 @@ import java.util.Properties;
 @Slf4j
 @RequiredArgsConstructor
 public class BdsDetectServiceImpl implements BdsDetectService {
+    // 全局线程池，类加载时初始化，复用整个类生命周期
+    private static final ExecutorService executor = BaselineThreadPool.getExecutor();
 
     private final BaselineRuleMapper baselineRuleMapper;
     private final DetectionResultMapper detectionResultMapper;
@@ -231,48 +237,86 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         // 7) 逐条规则比对
         for (BaselineRule rule : filteredRules) {
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("component")) {
+                // 组件版本检查：使用 VERSION_RANGE 匹配类型
                 Optional<Map<String, String>> match = dependencies.stream()
                         .filter(d -> rule.getComponentName() != null && rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
                         .findFirst();
                 if (match.isPresent()) {
                     String actualVersion = match.get().get("version");
-                    if (rule.getVersionRange() != null && (actualVersion == null || !rule.getVersionRange().contains(actualVersion))) {
-                        violations.add(violation(rule, "version", rule.getVersionRange(), actualVersion, "组件版本不满足基线"));
+                    String matchedComponentName = match.get().get("artifactId"); // 从匹配的依赖中获取组件名称
+                    
+                    if (actualVersion == null) {
+                        Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), null, "组件版本为空", matchedComponentName);
+                        log.debug("Component violation (null version): ruleId={}, componentName={}", 
+                                rule.getRuleId(), matchedComponentName);
+                        violations.add(v);
+                        continue;
+                    }
+                    
+                    // 如果 matchType 为空，默认使用 VERSION_RANGE
+                    String matchType = rule.getMatchType();
+                    if (matchType == null || matchType.isBlank()) {
+                        matchType = "VERSION_RANGE";
+                    }
+                    
+                    // 如果 matchType 不是 VERSION_RANGE，需要临时创建一个规则用于版本匹配
+                    BaselineRule versionRule = new BaselineRule();
+                    versionRule.setRuleId(rule.getRuleId());
+                    versionRule.setMatchType("VERSION_RANGE");
+                    versionRule.setMatchParam(rule.getMatchParam());
+                    
+                    // 如果 matchParam 为空，无法进行版本检查
+                    if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
+                        log.warn("Component rule {} has empty matchParam, cannot check version", rule.getRuleId());
+                        continue;
+                    }
+                    
+                    if (!RuleMatcher.matches(versionRule, actualVersion)) {
+                        Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), actualVersion, "组件版本不满足基线", matchedComponentName);
+                        log.debug("Component violation created: ruleId={}, componentName={}, actualVersion={}", 
+                                rule.getRuleId(), matchedComponentName, actualVersion);
+                        violations.add(v);
                     }
                 }
             }
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("config")) {
-                // 如果配置项规则有关联的组件名称和版本范围，需要先检查组件版本是否满足要求
-                // 如果 version_range 为空，则表示该配置项规则适用于所有版本（版本通用）
-                if (rule.getComponentName() != null && !rule.getComponentName().isBlank() 
-                        && rule.getVersionRange() != null && !rule.getVersionRange().isBlank()) {
-                    // 配置项规则有版本限制，需要先验证组件版本
+                // 配置项检查：根据 matchType 进行匹配
+                // 如果配置项规则有关联的组件名称，需要先检查组件是否存在
+                if (rule.getComponentName() != null && !rule.getComponentName().isBlank()) {
                     Optional<Map<String, String>> componentMatch = dependencies.stream()
                             .filter(d -> rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
                             .findFirst();
                     
-                    if (componentMatch.isPresent()) {
-                        String componentVersion = componentMatch.get().get("version");
-                        // 检查组件版本是否在配置项规则的版本范围内
-                        if (componentVersion == null || !isVersionInRange(componentVersion, rule.getVersionRange())) {
-                            // 组件版本不在配置项规则的版本范围内，跳过该规则（避免误判）
-                            log.debug("Skipping config rule {} for component {} version {} (version range: {})", 
-                                    rule.getRuleId(), rule.getComponentName(), componentVersion, rule.getVersionRange());
-                            continue;
-                        }
-                    } else {
+                    if (!componentMatch.isPresent()) {
                         // 组件不存在，跳过该规则
                         log.debug("Skipping config rule {} - component {} not found in dependencies", 
                                 rule.getRuleId(), rule.getComponentName());
                         continue;
                     }
                 }
-                // 如果 version_range 为空，则该配置项规则适用于所有版本（版本通用），直接检查配置项
                 
                 // 检查配置项
                 String actual = resolveConfigValue(localConfigs, rule.getConfigKey());
-                if (actual == null || !Objects.equals(String.valueOf(rule.getConfigValue()), String.valueOf(actual))) {
-                    violations.add(violation(rule, rule.getConfigKey(), String.valueOf(rule.getConfigValue()), String.valueOf(actual), "配置不满足基线"));
+                if (actual == null) {
+                    // 配置项不存在，视为违规
+                    violations.add(violation(rule, rule.getConfigKey(), getExpectedValue(rule), null, "配置项不存在"));
+                    continue;
+                }
+                
+                // 如果 matchType 为空，默认使用 EQUALS
+                String matchType = rule.getMatchType();
+                if (matchType == null || matchType.isBlank()) {
+                    matchType = "EQUALS";
+                }
+                
+                // 如果 matchParam 为空，无法进行匹配
+                if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
+                    log.warn("Config rule {} has empty matchParam, cannot check config value", rule.getRuleId());
+                    continue;
+                }
+                
+                if (!RuleMatcher.matches(rule, actual)) {
+                    violations.add(violation(rule, rule.getConfigKey(), getExpectedValue(rule), actual, "配置不满足基线"));
                 }
             }
         }
@@ -319,21 +363,39 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         // 2) 加载基线规则
         List<BaselineRule> allRules = baselineRuleMapper.selectList(null);
 
-        // 3) 按模块分别检测
+        // 3) 并行检测各模块
         List<Map<String, Object>> moduleResults = new ArrayList<>();
         List<Map<String, Object>> allViolations = new ArrayList<>();
         List<Map<String, Object>> allDetectedComponents = new ArrayList<>();
 
-        for (ModuleInfo module : modules) {
-            log.debug("Processing module: {} at path: {}", module.name, module.path);
-            Map<String, Object> moduleResult = detectModule(module, allRules, workDir);
+        List<CompletableFuture<Map<String, Object>>> futures = modules.stream()
+                .map(module -> CompletableFuture.supplyAsync(() -> {
+                    log.debug("Processing module: {} at path: {}", module.name, module.path);
+                    try {
+                        return detectModule(module, allRules, workDir);
+                    } catch (Exception ex) {
+                        log.error("Module detection failed: {} at path {}", module.name, module.path, ex);
+                        // 返回空结果，避免中断其他模块
+                        Map<String, Object> emptyResult = new HashMap<>();
+                        emptyResult.put("moduleName", module.name);
+                        emptyResult.put("modulePath", module.path);
+                        emptyResult.put("components", Collections.emptyList());
+                        emptyResult.put("violations", Collections.emptyList());
+                        return emptyResult;
+                    }
+                }, executor))
+                .collect(Collectors.toList());
+
+        // 等待所有任务完成
+        for (CompletableFuture<Map<String, Object>> future : futures) {
+            Map<String, Object> moduleResult = future.join();
             moduleResults.add(moduleResult);
-            
+
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> moduleViolations = (List<Map<String, Object>>) moduleResult.get("violations");
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> moduleComponents = (List<Map<String, Object>>) moduleResult.get("components");
-            
+
             if (moduleViolations != null) allViolations.addAll(moduleViolations);
             if (moduleComponents != null) allDetectedComponents.addAll(moduleComponents);
         }
@@ -354,6 +416,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         resp.put("overallAction", actionForRisk(overallRiskLevel));
         resp.put("totalViolations", allViolations.size());
         resp.put("totalComponents", allDetectedComponents.size());
+
         return resp;
     }
 
@@ -479,50 +542,86 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         List<Map<String, Object>> violations = new ArrayList<>();
         for (BaselineRule rule : filteredRules) {
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("component")) {
+                // 组件版本检查：使用 VERSION_RANGE 匹配类型
                 Optional<Map<String, String>> match = dependencies.stream()
                         .filter(d -> rule.getComponentName() != null && rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
                         .findFirst();
                 if (match.isPresent()) {
                     String actualVersion = match.get().get("version");
-                    if (rule.getVersionRange() != null && (actualVersion == null || !rule.getVersionRange().contains(actualVersion))) {
-                        Map<String, Object> v = violation(rule, "version", rule.getVersionRange(), actualVersion, "组件版本不满足基线");
+                    String matchedComponentName = match.get().get("artifactId"); // 从匹配的依赖中获取组件名称
+                    
+                    if (actualVersion == null) {
+                        Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), null, "组件版本为空", matchedComponentName);
+                        v.put("module", module.name);
+                        violations.add(v);
+                        continue;
+                    }
+                    
+                    // 如果 matchType 为空，默认使用 VERSION_RANGE
+                    String matchType = rule.getMatchType();
+                    if (matchType == null || matchType.isBlank()) {
+                        matchType = "VERSION_RANGE";
+                    }
+                    
+                    // 如果 matchType 不是 VERSION_RANGE，需要临时创建一个规则用于版本匹配
+                    BaselineRule versionRule = new BaselineRule();
+                    versionRule.setRuleId(rule.getRuleId());
+                    versionRule.setMatchType("VERSION_RANGE");
+                    versionRule.setMatchParam(rule.getMatchParam());
+                    
+                    // 如果 matchParam 为空，无法进行版本检查
+                    if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
+                        log.warn("Module {}: Component rule {} has empty matchParam, cannot check version", module.name, rule.getRuleId());
+                        continue;
+                    }
+                    
+                    if (!RuleMatcher.matches(versionRule, actualVersion)) {
+                        Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), actualVersion, "组件版本不满足基线", matchedComponentName);
                         v.put("module", module.name);
                         violations.add(v);
                     }
                 }
             }
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("config")) {
-                // 如果配置项规则有关联的组件名称和版本范围，需要先检查组件版本是否满足要求
-                // 如果 version_range 为空，则表示该配置项规则适用于所有版本（版本通用）
-                if (rule.getComponentName() != null && !rule.getComponentName().isBlank() 
-                        && rule.getVersionRange() != null && !rule.getVersionRange().isBlank()) {
-                    // 配置项规则有版本限制，需要先验证组件版本
+                // 配置项检查：根据 matchType 进行匹配
+                // 如果配置项规则有关联的组件名称，需要先检查组件是否存在
+                if (rule.getComponentName() != null && !rule.getComponentName().isBlank()) {
                     Optional<Map<String, String>> componentMatch = dependencies.stream()
                             .filter(d -> rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
                             .findFirst();
                     
-                    if (componentMatch.isPresent()) {
-                        String componentVersion = componentMatch.get().get("version");
-                        // 检查组件版本是否在配置项规则的版本范围内
-                        if (componentVersion == null || !isVersionInRange(componentVersion, rule.getVersionRange())) {
-                            // 组件版本不在配置项规则的版本范围内，跳过该规则（避免误判）
-                            log.debug("Module {}: Skipping config rule {} for component {} version {} (version range: {})", 
-                                    module.name, rule.getRuleId(), rule.getComponentName(), componentVersion, rule.getVersionRange());
-                            continue;
-                        }
-                    } else {
+                    if (!componentMatch.isPresent()) {
                         // 组件不存在，跳过该规则
                         log.debug("Module {}: Skipping config rule {} - component {} not found in dependencies", 
                                 module.name, rule.getRuleId(), rule.getComponentName());
                         continue;
                     }
                 }
-                // 如果 version_range 为空，则该配置项规则适用于所有版本（版本通用），直接检查配置项
                 
                 // 检查配置项
                 String actual = resolveConfigValue(localConfigs, rule.getConfigKey());
-                if (actual == null || !Objects.equals(String.valueOf(rule.getConfigValue()), String.valueOf(actual))) {
-                    Map<String, Object> v = violation(rule, rule.getConfigKey(), String.valueOf(rule.getConfigValue()), String.valueOf(actual), "配置不满足基线");
+                if (actual == null) {
+                    // 配置项不存在，视为违规
+                    Map<String, Object> v = violation(rule, rule.getConfigKey(), getExpectedValue(rule), null, "配置项不存在");
+                    v.put("module", module.name);
+                    violations.add(v);
+                    continue;
+                }
+                
+                // 如果 matchType 为空，默认使用 EQUALS
+                String matchType = rule.getMatchType();
+                if (matchType == null || matchType.isBlank()) {
+                    matchType = "EQUALS";
+                }
+                
+                // 如果 matchParam 为空，无法进行匹配
+                if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
+                    log.warn("Module {}: Config rule {} has empty matchParam, cannot check config value", module.name, rule.getRuleId());
+                    continue;
+                }
+                
+                if (!RuleMatcher.matches(rule, actual)) {
+                    Map<String, Object> v = violation(rule, rule.getConfigKey(), getExpectedValue(rule), actual, "配置不满足基线");
                     v.put("module", module.name);
                     violations.add(v);
                 }
@@ -808,8 +907,12 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                             }
                         }
                         
-                        // 如果版本看起来像项目版本（简单格式如 "1.0-SNAPSHOT"），且不是常见的依赖版本格式，尝试从 properties 查找
+                        // 如果版本看起来像项目版本（简单格式如 "0.0.1-SNAPSHOT"、"1.0-SNAPSHOT"），尝试从 properties 或 dependencyManagement 查找正确版本
                         if (resolvedVersion != null && isLikelyProjectVersion(resolvedVersion)) {
+                            log.debug("Version {} for {}:{} looks like project version, trying to find correct dependency version", 
+                                    resolvedVersion, groupId, artifactId);
+                            
+                            // 1. 尝试从 properties 中查找（如 mysql.version）
                             String propertyKey = findVersionPropertyKey(artifactId, mergedProperties);
                             if (propertyKey != null) {
                                 String propertyVersion = mergedProperties.get(propertyKey);
@@ -819,6 +922,25 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                                     log.debug("Resolved version for {}:{} from property {} = {} (was: {})", 
                                             groupId, artifactId, propertyKey, resolvedVersion, oldVersion);
                                 }
+                            }
+                            
+                            // 2. 如果还是项目版本，尝试从 dependencyManagement 中再次查找（可能之前没找到是因为 groupId 不匹配）
+                            if (isLikelyProjectVersion(resolvedVersion) && mergedDependencyManagement != null) {
+                                String key = groupId + ":" + artifactId;
+                                String dmVersion = mergedDependencyManagement.get(key);
+                                if (dmVersion != null && !isLikelyProjectVersion(dmVersion)) {
+                                    String oldVersion = resolvedVersion;
+                                    resolvedVersion = dmVersion;
+                                    log.debug("Resolved version for {}:{} from dependencyManagement = {} (was: {})", 
+                                            groupId, artifactId, resolvedVersion, oldVersion);
+                                }
+                            }
+                            
+                            // 3. 如果仍然是项目版本，标记为 unknown（而不是使用错误的项目版本）
+                            if (isLikelyProjectVersion(resolvedVersion)) {
+                                log.warn("Could not find correct version for {}:{}, resolved version {} looks like project version, marking as unknown", 
+                                        groupId, artifactId, resolvedVersion);
+                                resolvedVersion = null;
                             }
                         }
                     }
@@ -954,8 +1076,12 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         if (version == null || version.isBlank()) return false;
         // 如果版本包含 "${"，肯定是未解析的变量
         if (version.contains("${")) return true;
-        // 如果版本是简单的数字-SNAPSHOT 格式（如 "1.0-SNAPSHOT"），可能是项目版本
+        // 如果版本是简单的数字-SNAPSHOT 格式（如 "1.0-SNAPSHOT"、"0.0.1-SNAPSHOT"），可能是项目版本
         if (version.matches("^\\d+\\.\\d+(-SNAPSHOT)?$")) {
+            return true;
+        }
+        // 如果版本是 0.x.x 格式（如 "0.0.1-SNAPSHOT"、"0.1.0"），通常是项目版本
+        if (version.matches("^0\\.\\d+(\\.\\d+)?(-SNAPSHOT)?$")) {
             return true;
         }
         // 如果版本是简单的数字格式（如 "1.0.0"），且看起来不像依赖版本，可能是项目版本
@@ -1115,8 +1241,9 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             }
         }
         
-        // 最后尝试使用父 POM 版本
-        return parentVersion;
+        // 如果所有方法都找不到版本，返回 null（不应该使用 parentVersion，因为父 POM 版本是项目版本，不是依赖版本）
+        log.warn("Could not resolve version for dependency {}:{}, version will be marked as unknown", groupId, artifactId);
+        return null;
     }
 
     /**
@@ -1193,25 +1320,164 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         if (flatMap == null || key == null) return null;
         return flatMap.containsKey(key) ? String.valueOf(flatMap.get(key)) : null;
     }
+    
+    /**
+     * 从规则中提取期望值（用于违规信息展示）
+     * 根据 matchType 和 matchParam 提取可读的期望值描述
+     */
+    private String getExpectedValue(BaselineRule rule) {
+        if (rule == null) {
+            return "N/A";
+        }
+        
+        String matchType = rule.getMatchType();
+        String matchParam = rule.getMatchParam();
+        
+        // 如果 matchType 为空，根据 checkType 推断
+        if (matchType == null || matchType.isBlank()) {
+            if ("component".equalsIgnoreCase(rule.getCheckType())) {
+                matchType = "VERSION_RANGE";
+            } else {
+                matchType = "EQUALS";
+            }
+        }
+        
+        if (matchParam == null || matchParam.isBlank()) {
+            return "N/A";
+        }
+        
+        try {
+            switch (matchType.toUpperCase()) {
+                case "EQUALS":
+                    // 尝试解析 JSON，提取 expected 字段
+                    try {
+                        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                        com.fasterxml.jackson.databind.JsonNode jsonNode = mapper.readTree(matchParam);
+                        if (jsonNode.isObject() && jsonNode.has("expected")) {
+                            return jsonNode.get("expected").asText();
+                        }
+                    } catch (Exception e) {
+                        // 不是 JSON，直接返回
+                    }
+                    return matchParam;
+                case "REGEX":
+                    try {
+                        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                        com.fasterxml.jackson.databind.JsonNode jsonNode = mapper.readTree(matchParam);
+                        if (jsonNode.isObject() && jsonNode.has("pattern")) {
+                            return "匹配正则: " + jsonNode.get("pattern").asText();
+                        }
+                    } catch (Exception e) {
+                        // 不是 JSON，直接返回
+                    }
+                    return "匹配正则: " + matchParam;
+                case "IN_LIST":
+                    return "值在列表中: " + matchParam;
+                case "RANGE":
+                    try {
+                        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                        com.fasterxml.jackson.databind.JsonNode jsonNode = mapper.readTree(matchParam);
+                        if (jsonNode.isObject()) {
+                            StringBuilder sb = new StringBuilder();
+                            if (jsonNode.has("min")) {
+                                sb.append(jsonNode.get("min").asText());
+                            } else {
+                                sb.append("-∞");
+                            }
+                            sb.append(" ~ ");
+                            if (jsonNode.has("max")) {
+                                sb.append(jsonNode.get("max").asText());
+                            } else {
+                                sb.append("+∞");
+                            }
+                            return "数值范围: " + sb.toString();
+                        }
+                    } catch (Exception e) {
+                        // 不是 JSON，直接返回
+                    }
+                    return "数值范围: " + matchParam;
+                case "VERSION_RANGE":
+                    // 尝试解析 JSON，提取 range 字段
+                    try {
+                        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                        com.fasterxml.jackson.databind.JsonNode jsonNode = mapper.readTree(matchParam);
+                        if (jsonNode.isObject() && jsonNode.has("range")) {
+                            return jsonNode.get("range").asText();
+                        }
+                    } catch (Exception e) {
+                        // 不是 JSON，直接返回
+                    }
+                    return matchParam;
+                default:
+                    return matchParam;
+            }
+        } catch (Exception e) {
+            log.warn("Error extracting expected value from rule {}: {}", rule.getRuleId(), e.getMessage());
+            return matchParam;
+        }
+    }
 
     /**
      * 构造单条违规项的返回结构
      *
      * @param rule      命中的基线规则
-     * @param key       配置键或校验键（如 "version"）
+     * @param key       配置键或校验键（component类型为"version"，config类型为configKey）
      * @param expected  期望值/版本范围
      * @param actual    实际值/版本
      * @param desc      违规描述
+     * @param componentName 组件名称（可选，用于 component 类型，如果规则中没有则从匹配的依赖中获取）
      */
-    private Map<String, Object> violation(BaselineRule rule, String key, String expected, String actual, String desc) {
+    private Map<String, Object> violation(BaselineRule rule, String key, String expected, String actual, String desc, String componentName) {
         Map<String, Object> v = new HashMap<>();
         v.put("ruleId", rule.getRuleId());
-        v.put("configKey", key);
         v.put("expectedValue", expected);
         v.put("actualValue", actual);
         v.put("riskLevel", rule.getRuleLevel() == null ? "low" : rule.getRuleLevel().toLowerCase());
         v.put("violationDesc", desc);
+        
+        // 根据规则类型设置相应字段，方便前端展示
+        if (rule.getCheckType() != null) {
+            if ("component".equalsIgnoreCase(rule.getCheckType())) {
+                // 组件类型：添加组件名称，让前端知道是哪个组件的问题
+                // 优先使用传入的 componentName（从匹配的依赖中获取），其次使用规则中的 componentName
+                String finalComponentName = (componentName != null && !componentName.isBlank()) 
+                        ? componentName 
+                        : (rule.getComponentName() != null && !rule.getComponentName().isBlank() 
+                                ? rule.getComponentName() 
+                                : null);
+                
+                if (finalComponentName != null && !finalComponentName.isBlank()) {
+                    v.put("componentName", finalComponentName);
+                    log.debug("Added componentName to violation: ruleId={}, componentName={}", rule.getRuleId(), finalComponentName);
+                } else {
+                    log.warn("Component rule {} has no componentName available", rule.getRuleId());
+                }
+                // configKey 优先使用数据库中规则的实际 configKey，如果为空则使用传入的 key（通常是 "version"）
+                String finalConfigKey = (rule.getConfigKey() != null && !rule.getConfigKey().isBlank()) 
+                        ? rule.getConfigKey() 
+                        : key;
+                v.put("configKey", finalComponentName);
+            } else if ("config".equalsIgnoreCase(rule.getCheckType())) {
+                // 配置类型：设置配置键，让前端知道是哪个配置项的问题
+                // key 参数就是 rule.getConfigKey()
+                v.put("configKey", key);
+            } else {
+                // 未知类型，使用传入的 key
+                v.put("configKey", key);
+            }
+        } else {
+            // checkType 为空，使用传入的 key
+            v.put("configKey", key);
+        }
+        
         return v;
+    }
+    
+    /**
+     * 构造单条违规项的返回结构（重载方法，兼容旧代码）
+     */
+    private Map<String, Object> violation(BaselineRule rule, String key, String expected, String actual, String desc) {
+        return violation(rule, key, expected, actual, desc, null);
     }
 
     /**

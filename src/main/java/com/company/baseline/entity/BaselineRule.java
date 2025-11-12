@@ -1,7 +1,9 @@
 package com.company.baseline.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.company.baseline.config.JsonTypeHandler;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -33,63 +35,52 @@ public class BaselineRule {
     private String ruleLevel;
     
     /**
-     * 组件名称
+     * 组件名称（artifactId）
      * 当 checkType = "component" 时，用于匹配 pom.xml 中的 artifactId
      * 例如：redis、log4j-core、spring-boot-starter-web
      */
     private String componentName;
     
     /**
-     * 版本范围
-     * 当 checkType = "component" 时使用，定义允许的版本范围
-     * 示例：[2.17.0,) 表示 >= 2.17.0
-     * 注意：当前实现为简单字符串包含判断，可升级为语义化版本比较
-     */
-    private String versionRange;
-    
-    /**
      * 检查类型
      * 可选值：
-     * - "component": 组件版本检查，需匹配 componentName 和 versionRange
-     * - "config": 配置项检查，需匹配 configKey 和 configValue
+     * - "component": 组件版本检查，需匹配 componentName
+     * - "config": 配置项检查，需匹配 configKey
      */
     private String checkType;
     
     /**
-     * 配置键（扁平化键名）
+     * 配置项键名（点号路径）
      * 当 checkType = "config" 时使用
      * 格式：点号分隔的扁平键，对应 YAML 配置的嵌套路径
      * 示例：redis.tls.enabled、management.endpoints.web.exposure.include
      */
     private String configKey;
-    
-    /**
-     * 配置期望值
-     * 当 checkType = "config" 时使用，定义配置项应该的值
-     * 示例：true、false、none、特定字符串等
-     */
-    private String configValue;
 
     /**
      * 匹配类型
      * 可选值：
-     * - EQUALS（默认）：等值匹配，使用 configValue 进行比较
+     * - EQUALS（默认）：等值匹配，期望值存于 matchParam
      * - REGEX：正则匹配，正则表达式存于 matchParam
-     * - IN_LIST：值在列表中，列表存于 matchParam（建议 JSON 数组）
-     * - RANGE：数值区间，区间定义存于 matchParam（建议 JSON）
-     * - VERSION_RANGE：版本范围（可与 versionRange 配合或由 matchParam 定义）
-     * - 自定义：后续扩展的匹配类型
+     * - IN_LIST：值在列表中，列表存于 matchParam（JSON 数组）
+     * - RANGE：数值区间，区间定义存于 matchParam（JSON）
+     * - VERSION_RANGE：版本范围，版本范围表达式存于 matchParam
+     * - CUSTOM：自定义匹配类型，参数格式由自定义逻辑定义
      */
+    @TableField("match_type")
     private String matchType;
 
     /**
-     * 匹配参数
+     * 匹配参数（JSON 格式）
      * 按 matchType 解析：
-     * - REGEX：存正则表达式（可扩展 flags）
+     * - EQUALS：期望值字符串，如 "true" 或 JSON {"expected":"true","caseSensitive":false}
+     * - REGEX：JSON，如 {"pattern":"^foo|bar$","flags":"i"}
      * - IN_LIST：JSON 数组，如 ["1","2","3"]
      * - RANGE：JSON，如 {"min":1,"max":100,"inclusiveMin":true,"inclusiveMax":false}
-     * - 自定义：自定义 JSON 结构
+     * - VERSION_RANGE：版本范围表达式，如 "[2.17.0,)" 或 JSON {"range":"[2.17.0,)"}
+     * - CUSTOM：自定义 JSON 结构
      */
+    @TableField(value = "match_param", typeHandler = JsonTypeHandler.class)
     private String matchParam;
     
     /**
