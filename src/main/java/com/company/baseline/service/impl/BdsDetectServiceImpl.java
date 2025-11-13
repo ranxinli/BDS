@@ -13,6 +13,7 @@ import com.company.baseline.mapper.ViolationDetailMapper;
 import com.company.baseline.service.BdsDetectService;
 import com.company.baseline.dto.DetectResponse;
 import com.company.baseline.util.RuleMatcher;
+import com.company.baseline.util.MavenModelService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.FileUtils;
@@ -60,6 +61,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     private final DetectionResultMapper detectionResultMapper;
     private final ViolationDetailMapper violationDetailMapper;
     private final DetectedComponentMapper detectedComponentMapper;
+    private final MavenModelService mavenModelService;
     
     /**
      * 临时目录路径配置
@@ -73,9 +75,9 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     /**
      * 基线检测主流程
      *
-     * 入参：gitPath 可以是远程 Git 地址，也可以是本地目录路径
+     * 入参：gitPath 可以是远程 Git 地址
      * 流程：
-     *  - 准备仓库（本地目录则直接使用；远程地址则克隆到临时目录）
+     *  - 准备仓库（远程地址则克隆到临时目录）
      *  - 解析 pom.xml 获取依赖列表（artifactId/version）
      *  - 解析全局 YAML 配置，拍平成 key->value 方便按 configKey 定位
      *  - 从 DB 加载基线规则，逐条与依赖/配置对比，收集违规项
@@ -439,61 +441,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * 检测单个模块
      */
     private Map<String, Object> detectModule(ModuleInfo module, List<BaselineRule> allRules, Path rootDir) throws Exception {
-        // 1) 解析父工程的 POM（如果存在）以获取 properties 和 dependencyManagement
-        File parentPom = rootDir.resolve("pom.xml").toFile();
-        Map<String, String> parentProperties = new HashMap<>();
-        Map<String, String> parentDependencyManagement = new HashMap<>();
-        String parentVersion = null;
-        
-        if (parentPom.exists() && !parentPom.equals(module.pomFile)) {
-            try {
-                MavenXpp3Reader reader = new MavenXpp3Reader();
-                Model parentModel;
-                try (FileReader fr = new FileReader(parentPom)) {
-                    parentModel = reader.read(fr);
-                }
-                parentProperties = extractProperties(parentModel);
-                parentDependencyManagement = extractDependencyManagement(parentModel, parentProperties);
-
-                // 展开父工程 dependencyManagement 中 import 的 BOM
-                try {
-                    DependencyManagement parentDm = parentModel.getDependencyManagement();
-                    if (parentDm != null && parentDm.getDependencies() != null) {
-                        for (Dependency d : parentDm.getDependencies()) {
-                            if ("pom".equalsIgnoreCase(d.getType()) && "import".equalsIgnoreCase(d.getScope())) {
-                                String bomVersion = resolveVersionVariable(d.getVersion(), parentProperties);
-                                BomData bom = loadBomFromLocalRepo(d.getGroupId(), d.getArtifactId(), bomVersion);
-                                if (bom != null) {
-                                    for (Map.Entry<String, String> e : bom.properties.entrySet()) {
-                                        parentProperties.putIfAbsent(e.getKey(), e.getValue());
-                                    }
-                                    for (Map.Entry<String, String> e : bom.managedVersions.entrySet()) {
-                                        parentDependencyManagement.putIfAbsent(e.getKey(), e.getValue());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.debug("Skip loading parent BOM due to {}", e.getMessage());
-                }
-
-                Parent parent = parentModel.getParent();
-                if (parent != null) {
-                    parentVersion = parent.getVersion();
-                }
-                if (parentVersion == null) {
-                    parentVersion = parentModel.getVersion();
-                }
-                log.debug("Loaded parent POM properties: {} entries, dependencyManagement: {} entries", 
-                        parentProperties.size(), parentDependencyManagement.size());
-            } catch (Exception e) {
-                log.warn("Failed to parse parent POM: {}", parentPom, e);
-            }
-        }
-        
-        // 2) 解析模块的 POM 依赖（传入父工程的 properties 和 dependencyManagement）
-        List<Map<String, String>> dependencies = parsePomDependencies(module.pomFile, parentProperties, parentDependencyManagement, parentVersion);
+        List<Map<String, String>> dependencies = parsePomDependencies(module.pomFile);
         
         // 3) 解析模块的本地配置文件（YAML 和 Properties），从模块目录开始
         Map<String, Object> localConfigs = parseLocalConfigs(module.path.toFile());
@@ -783,7 +731,12 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * 解析 pom.xml 获取依赖列表（重载方法，用于单体项目）
      */
     private List<Map<String, String>> parsePomDependencies(File pomFile) throws Exception {
-        return parsePomDependencies(pomFile, null, null, null);
+        Path localRepoPath = Path.of(tempDirPath).resolve("local-m2");
+        if (!Files.exists(localRepoPath)) {
+            Files.createDirectories(localRepoPath);
+        }
+        List<Map<String, String>> deps = mavenModelService.resolveDependencies(pomFile, localRepoPath.toFile());
+        return deps;
     }
 
     /**
@@ -805,378 +758,34 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                                                            Map<String, String> parentProperties,
                                                            Map<String, String> parentDependencyManagement,
                                                            String parentVersion) throws Exception {
-        List<Map<String, String>> deps = new ArrayList<>();
-        if (!pomFile.exists()) return deps;
-        
-        // 使用 Maven Model API 解析 pom.xml
-        MavenXpp3Reader reader = new MavenXpp3Reader();
-        Model model;
-        try (FileReader fr = new FileReader(pomFile)) {
-            model = reader.read(fr);
-        }
-        
-        // 1) 解析当前模块的 properties 中的变量定义
-        Map<String, String> moduleProperties = extractProperties(model);
-        
-        // 2) 合并 properties：子模块优先，父工程作为后备
-        Map<String, String> mergedProperties = new HashMap<>();
-        if (parentProperties != null) {
-            mergedProperties.putAll(parentProperties);
-        }
-        mergedProperties.putAll(moduleProperties); // 子模块覆盖父工程
-        
-        // 3) 解析当前模块的 parent 信息（用于获取继承的版本）
-        String moduleParentVersion = null;
-        Parent parent = model.getParent();
-        if (parent != null) {
-            moduleParentVersion = parent.getVersion();
-        }
-        // 如果当前模块没有 parent version，使用父工程的版本
-        if (moduleParentVersion == null) {
-            moduleParentVersion = parentVersion;
-        }
-        
-        // 4) 解析当前模块的 dependencyManagement 中的依赖版本定义
-        Map<String, String> moduleDependencyManagement = extractDependencyManagement(model, mergedProperties);
-
-        // 4.1) 处理 import 的 BOM（如 spring-boot-dependencies），从本地仓库加载其 POM，合并其 properties 和 managed dependencies
-        try {
-            DependencyManagement dm = model.getDependencyManagement();
-            if (dm != null && dm.getDependencies() != null) {
-                for (Dependency d : dm.getDependencies()) {
-                    if ("pom".equalsIgnoreCase(d.getType()) && "import".equalsIgnoreCase(d.getScope())) {
-                        String bomVersion = resolveVersionVariable(d.getVersion(), mergedProperties);
-                        BomData bom = loadBomFromLocalRepo(d.getGroupId(), d.getArtifactId(), bomVersion);
-                        if (bom != null) {
-                            // BOM 的属性优先级低于模块本身属性（作为后备）
-                            for (Map.Entry<String, String> e : bom.properties.entrySet()) {
-                                mergedProperties.putIfAbsent(e.getKey(), e.getValue());
-                            }
-                            // 合并 BOM 的 managed 版本（仅在当前没有时填充）
-                            for (Map.Entry<String, String> e : bom.managedVersions.entrySet()) {
-                                moduleDependencyManagement.putIfAbsent(e.getKey(), e.getValue());
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Skip loading BOM due to {}", e.getMessage());
-        }
-        
-        // 5) 合并 dependencyManagement：父工程优先，子模块作为补充（BOM 已经合并进 moduleDependencyManagement）
-        Map<String, String> mergedDependencyManagement = new HashMap<>();
-        if (parentDependencyManagement != null) {
-            mergedDependencyManagement.putAll(parentDependencyManagement);
-        }
-        mergedDependencyManagement.putAll(moduleDependencyManagement); // 子模块的覆盖父工程的（如果有冲突）
-        
-        // 6) 解析依赖
-        List<Dependency> dependencies = model.getDependencies();
-        if (dependencies != null) {
-            for (Dependency dependency : dependencies) {
-                String groupId = dependency.getGroupId();
-                String artifactId = dependency.getArtifactId();
-                String version = dependency.getVersion();
-                
-                if (artifactId != null) {
-                    // 处理版本：变量替换、dependencyManagement 或使用默认值
-                    String resolvedVersion = resolveVersion(version, mergedProperties, moduleParentVersion, 
-                            groupId, artifactId, mergedDependencyManagement);
-                    
-                    // 如果解析后的版本还是未解析的变量或看起来像项目版本，尝试从 properties 中查找
-                    if (resolvedVersion != null) {
-                        // 如果版本还是变量（未解析），尝试从 properties 中查找
-                        if (resolvedVersion.contains("${")) {
-                            // 尝试替换剩余的变量
-                            String tempVersion = resolvedVersion;
-                            while (tempVersion.contains("${")) {
-                                int start = tempVersion.indexOf("${");
-                                int end = tempVersion.indexOf("}", start);
-                                if (end == -1) break;
-                                String varName = tempVersion.substring(start + 2, end);
-                                String varValue = mergedProperties.get(varName);
-                                if (varValue != null) {
-                                    tempVersion = tempVersion.substring(0, start) + varValue + tempVersion.substring(end + 1);
-                                } else {
-                                    break;
-                                }
-                            }
-                            if (!tempVersion.contains("${")) {
-                                resolvedVersion = tempVersion;
-                            }
-                        }
-                        
-                        // 如果版本看起来像项目版本（简单格式如 "0.0.1-SNAPSHOT"、"1.0-SNAPSHOT"），尝试从 properties 或 dependencyManagement 查找正确版本
-                        if (resolvedVersion != null && isLikelyProjectVersion(resolvedVersion)) {
-                            log.debug("Version {} for {}:{} looks like project version, trying to find correct dependency version", 
-                                    resolvedVersion, groupId, artifactId);
-                            
-                            // 1. 尝试从 properties 中查找（如 mysql.version）
-                            String propertyKey = findVersionPropertyKey(artifactId, mergedProperties);
-                            if (propertyKey != null) {
-                                String propertyVersion = mergedProperties.get(propertyKey);
-                                if (propertyVersion != null && !isLikelyProjectVersion(propertyVersion)) {
-                                    String oldVersion = resolvedVersion;
-                                    resolvedVersion = propertyVersion;
-                                    log.debug("Resolved version for {}:{} from property {} = {} (was: {})", 
-                                            groupId, artifactId, propertyKey, resolvedVersion, oldVersion);
-                                }
-                            }
-                            
-                            // 2. 如果还是项目版本，尝试从 dependencyManagement 中再次查找（可能之前没找到是因为 groupId 不匹配）
-                            if (isLikelyProjectVersion(resolvedVersion) && mergedDependencyManagement != null) {
-                                String key = groupId + ":" + artifactId;
-                                String dmVersion = mergedDependencyManagement.get(key);
-                                if (dmVersion != null && !isLikelyProjectVersion(dmVersion)) {
-                                    String oldVersion = resolvedVersion;
-                                    resolvedVersion = dmVersion;
-                                    log.debug("Resolved version for {}:{} from dependencyManagement = {} (was: {})", 
-                                            groupId, artifactId, resolvedVersion, oldVersion);
-                                }
-                            }
-                            
-                            // 3. 如果仍然是项目版本，标记为 unknown（而不是使用错误的项目版本）
-                            if (isLikelyProjectVersion(resolvedVersion)) {
-                                log.warn("Could not find correct version for {}:{}, resolved version {} looks like project version, marking as unknown", 
-                                        groupId, artifactId, resolvedVersion);
-                                resolvedVersion = null;
-                            }
-                        }
-                    }
-                    
-                    deps.add(Map.of(
-                        "groupId", groupId != null ? groupId : "", 
-                        "artifactId", artifactId, 
-                        "version", resolvedVersion != null ? resolvedVersion : "unknown"
-                    ));
-                }
-            }
-        }
-        
-        return deps;
+        return parsePomDependencies(pomFile);
     }
     
-    /**
-     * BOM 数据（属性与受管依赖版本）
-     */
-    private static final class BomData {
-        final Map<String, String> properties;
-        final Map<String, String> managedVersions;
-        BomData(Map<String, String> properties, Map<String, String> managedVersions) {
-            this.properties = properties;
-            this.managedVersions = managedVersions;
-        }
-    }
 
-    /**
-     * 从本地 Maven 仓库加载 BOM 的 POM，并提取 properties 与 dependencyManagement 中的版本
-     */
-    private BomData loadBomFromLocalRepo(String groupId, String artifactId, String version) {
-        if (groupId == null || artifactId == null || version == null) return null;
-        try {
-            String userHome = System.getProperty("user.home");
-            String basePath = userHome + File.separator + ".m2" + File.separator + "repository";
-            String groupPath = groupId.replace('.', File.separatorChar);
-            File bomPom = new File(basePath + File.separator + groupPath + File.separator + artifactId + File.separator + version
-                    + File.separator + artifactId + '-' + version + ".pom");
-            if (!bomPom.exists()) {
-                log.debug("BOM POM not found locally: {}", bomPom.getAbsolutePath());
-                return null;
-            }
-            MavenXpp3Reader reader = new MavenXpp3Reader();
-            Model bomModel;
-            try (FileReader fr = new FileReader(bomPom)) {
-                bomModel = reader.read(fr);
-            }
-            Map<String, String> props = extractProperties(bomModel);
-            Map<String, String> managed = extractDependencyManagement(bomModel, props);
-            log.debug("Loaded BOM {}:{}:{} with {} props and {} managed deps", groupId, artifactId, version, props.size(), managed.size());
-            return new BomData(props, managed);
-        } catch (Exception e) {
-            log.debug("Failed to load BOM {}:{}:{} due to {}", groupId, artifactId, version, e.getMessage());
-            return null;
-        }
-    }
 
     /**
      * 从 Model 中提取 properties
      */
-    private Map<String, String> extractProperties(Model model) {
-        Map<String, String> properties = new HashMap<>();
-        Properties modelProperties = model.getProperties();
-        if (modelProperties != null) {
-            for (Object key : modelProperties.keySet()) {
-                String keyStr = String.valueOf(key);
-                String value = modelProperties.getProperty(keyStr);
-                if (value != null) {
-                    properties.put(keyStr, value.trim());
-                }
-            }
-        }
-        log.debug("Extracted {} properties from Model", properties.size());
-        return properties;
-    }
     
     /**
      * 从 Model 中提取 dependencyManagement
      */
-    private Map<String, String> extractDependencyManagement(Model model, Map<String, String> properties) {
-        Map<String, String> depMgmt = new HashMap<>();
-        DependencyManagement dependencyManagement = model.getDependencyManagement();
-        if (dependencyManagement != null) {
-            List<Dependency> managedDependencies = dependencyManagement.getDependencies();
-            if (managedDependencies != null) {
-                for (Dependency dependency : managedDependencies) {
-                    String groupId = dependency.getGroupId();
-                    String artifactId = dependency.getArtifactId();
-                    String version = dependency.getVersion();
-                    
-                    if (groupId != null && artifactId != null && version != null) {
-                        // 处理变量替换
-                        String resolvedVersion = resolveVersionVariable(version, properties);
-                        depMgmt.put(groupId + ":" + artifactId, resolvedVersion);
-                    }
-                }
-            }
-        }
-        log.debug("Extracted {} managed dependencies from dependencyManagement", depMgmt.size());
-        return depMgmt;
-    }
     
     /**
      * 解析版本变量（简单的变量替换）
      */
-    private String resolveVersionVariable(String version, Map<String, String> properties) {
-        if (version == null || !version.contains("${")) {
-            return version;
-        }
-        String resolved = version;
-        while (resolved.contains("${")) {
-            int start = resolved.indexOf("${");
-            int end = resolved.indexOf("}", start);
-            if (end == -1) break;
-            String varName = resolved.substring(start + 2, end);
-            String varValue = properties != null ? properties.get(varName) : null;
-            if (varValue != null) {
-                resolved = resolved.substring(0, start) + varValue + resolved.substring(end + 1);
-            } else {
-                break;
-            }
-        }
-        return resolved;
-    }
     
     /**
      * 判断版本是否看起来像项目版本（而不是依赖版本）
      * 项目版本通常是简单的格式，如 "1.0-SNAPSHOT"、"1.0.0" 等
      * 依赖版本通常更复杂，如 "3.1.4"、"2.7.18"、"2022.0.3" 等
      */
-    private boolean isLikelyProjectVersion(String version) {
-        if (version == null || version.isBlank()) return false;
-        // 如果版本包含 "${"，肯定是未解析的变量
-        if (version.contains("${")) return true;
-        // 如果版本是简单的数字-SNAPSHOT 格式（如 "1.0-SNAPSHOT"、"0.0.1-SNAPSHOT"），可能是项目版本
-        if (version.matches("^\\d+\\.\\d+(-SNAPSHOT)?$")) {
-            return true;
-        }
-        // 如果版本是 0.x.x 格式（如 "0.0.1-SNAPSHOT"、"0.1.0"），通常是项目版本
-        if (version.matches("^0\\.\\d+(\\.\\d+)?(-SNAPSHOT)?$")) {
-            return true;
-        }
-        // 如果版本是简单的数字格式（如 "1.0.0"），且看起来不像依赖版本，可能是项目版本
-        // 依赖版本通常更复杂，如 "3.1.4"、"2.7.18" 等，但项目版本也可能是 "1.0.0"
-        // 这里只判断最简单的格式
-        if (version.matches("^\\d+\\.\\d+\\.\\d+$")) {
-            // 如果版本是 1.0.0 或类似的简单格式，可能是项目版本
-            // 但依赖版本也可能是这个格式，所以这里只是保守判断
-            return version.startsWith("1.0.") || version.startsWith("0.");
-        }
-        return false;
-    }
 
     /**
      * 根据 artifactId 查找对应的版本属性键
      * 例如：spring-boot-starter-web -> spring-boot.version
      *      mybatis-plus-boot-starter -> mybatis-plus.version
      */
-    private String findVersionPropertyKey(String artifactId, Map<String, String> properties) {
-        if (artifactId == null || properties == null) return null;
-        
-        // 常见的版本属性键模式匹配
-        String lowerArtifactId = artifactId.toLowerCase();
-        
-        // 优先匹配 Spring Cloud Alibaba（避免被通用的 spring-cloud 命中）
-        if (lowerArtifactId.contains("spring-cloud-alibaba") || lowerArtifactId.contains("nacos") || lowerArtifactId.contains("sentinel")) {
-            if (properties.containsKey("spring-cloud-alibaba.version")) {
-                return "spring-cloud-alibaba.version";
-            }
-        }
-
-        // Spring Boot 相关
-        if (lowerArtifactId.contains("spring-boot") && !lowerArtifactId.contains("spring-cloud")) {
-            if (properties.containsKey("spring-boot.version")) {
-                return "spring-boot.version";
-            }
-        }
-        
-        // Spring Cloud 相关（在 Alibaba 之后判定）
-        if (lowerArtifactId.contains("spring-cloud")) {
-            if (properties.containsKey("spring-cloud.version")) {
-                return "spring-cloud.version";
-            }
-        }
-        
-        // MyBatis Plus 相关
-        if (lowerArtifactId.contains("mybatis-plus")) {
-            if (properties.containsKey("mybatis-plus.version")) {
-                return "mybatis-plus.version";
-            }
-        }
-        
-        // MyBatis 相关
-        if (lowerArtifactId.contains("mybatis") && !lowerArtifactId.contains("plus")) {
-            if (properties.containsKey("mybatis-spring-boot-starter.version")) {
-                return "mybatis-spring-boot-starter.version";
-            }
-        }
-        
-        // ShardingSphere 相关
-        if (lowerArtifactId.contains("shardingsphere")) {
-            if (properties.containsKey("shardingsphere.version")) {
-                return "shardingsphere.version";
-            }
-        }
-        
-        // FastJSON 相关
-        if (lowerArtifactId.contains("fastjson")) {
-            if (properties.containsKey("fastjson2.version") || properties.containsKey("fastjson.version")) {
-                return properties.containsKey("fastjson2.version") ? "fastjson2.version" : "fastjson.version";
-            }
-        }
-        
-        // MySQL 驱动
-        if (lowerArtifactId.contains("mysql-connector-j") || (lowerArtifactId.equals("mysql") || lowerArtifactId.startsWith("mysql-"))) {
-            if (properties.containsKey("mysql.version")) {
-                return "mysql.version";
-            }
-        }
-        
-        // 尝试直接匹配 artifactId + ".version"
-        String directKey = artifactId + ".version";
-        if (properties.containsKey(directKey)) {
-            return directKey;
-        }
-        
-        // 尝试匹配 artifactId（去掉 -starter、-boot 等后缀）+ ".version"
-        String baseName = artifactId.replaceAll("(-starter|-boot|-core|-api)$", "");
-        String baseKey = baseName + ".version";
-        if (properties.containsKey(baseKey)) {
-            return baseKey;
-        }
-        
-        return null;
-    }
 
 
     /**
@@ -1190,61 +799,14 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param dependencyManagement dependencyManagement 中的版本映射
      * @return 解析后的版本字符串
      */
-    private String resolveVersion(String version, Map<String, String> properties, String parentVersion,
-                                   String groupId, String artifactId, Map<String, String> dependencyManagement) {
-        // 如果依赖有显式版本，先处理变量替换
-        if (version != null && !version.isBlank()) {
-            String resolved = version;
-            while (resolved.contains("${")) {
-                int start = resolved.indexOf("${");
-                int end = resolved.indexOf("}", start);
-                if (end == -1) break;
-                
-                String varName = resolved.substring(start + 2, end);
-                String varValue = properties.get(varName);
-                
-                if (varValue != null) {
-                    resolved = resolved.substring(0, start) + varValue + resolved.substring(end + 1);
-                } else {
-                    log.warn("Property variable {} not found in properties, keeping original", varName);
-                    break;
-                }
-            }
-            return resolved;
-        }
-        
-        // 如果依赖没有版本，尝试从 dependencyManagement 中查找
-        if (groupId != null && artifactId != null && dependencyManagement != null) {
-            String key = groupId + ":" + artifactId;
-            String dmVersion = dependencyManagement.get(key);
-            if (dmVersion != null) {
-                log.debug("Found version {} for {}:{} from dependencyManagement", dmVersion, groupId, artifactId);
-                return dmVersion;
-            }
-            
-            // 如果 dependencyManagement 中导入了 spring-boot-dependencies，且依赖是 Spring Boot starter
-            // 尝试从 properties 中的 spring-boot.version 获取（作为后备方案）
-            if (groupId.equals("org.springframework.boot") && properties.containsKey("spring-boot.version")) {
-                String springBootVersion = properties.get("spring-boot.version");
-                log.debug("Using spring-boot.version {} for Spring Boot starter {}", springBootVersion, artifactId);
-                return springBootVersion;
-            }
 
-            // 进一步根据 artifactId 猜测属性键（例如 mysql.version），如果存在则使用
-            String guessedKey = findVersionPropertyKey(artifactId, properties);
-            if (guessedKey != null) {
-                String propVer = properties.get(guessedKey);
-                if (propVer != null && !propVer.isBlank()) {
-                    log.debug("Using property {}={} for {}:{}", guessedKey, propVer, groupId, artifactId);
-                    return propVer;
-                }
-            }
-        }
-        
-        // 如果所有方法都找不到版本，返回 null（不应该使用 parentVersion，因为父 POM 版本是项目版本，不是依赖版本）
-        log.warn("Could not resolve version for dependency {}:{}, version will be marked as unknown", groupId, artifactId);
-        return null;
-    }
+    /**
+     * 判断版本字符串是否看起来像 Spring Boot 版本格式
+     * Spring Boot 版本通常是 3 位数字格式，如 2.7.18, 3.1.4, 3.2.0 等
+     * 
+     * @param version 版本字符串
+     * @return true 如果看起来像 Spring Boot 版本
+     */
 
     /**
      * 递归解析待检测项目中所有配置文件（YAML 和 Properties），并拍平成 key->value 的 Map
@@ -1783,70 +1345,6 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param versionRange 版本范围字符串
      * @return true 表示版本在范围内，false 表示不在范围内
      */
-    private boolean isVersionInRange(String version, String versionRange) {
-        if (version == null || version.isBlank() || versionRange == null || versionRange.isBlank()) {
-            return false;
-        }
-
-        // 移除空格
-        versionRange = versionRange.trim();
-        version = version.trim();
-
-        // 处理 [min,) 格式（>= min）
-        if (versionRange.startsWith("[") && versionRange.endsWith(",)")) {
-            String minVersion = versionRange.substring(1, versionRange.length() - 2).trim();
-            if (minVersion.isBlank()) {
-                return true; // [,) 表示所有版本
-            }
-            // 简化判断：使用字符串包含（适用于大多数情况）
-            // 更精确的实现可以使用语义化版本比较
-            return compareVersions(version, minVersion) >= 0;
-        }
-
-        // 处理 (min,) 格式（> min）
-        if (versionRange.startsWith("(") && versionRange.endsWith(",)")) {
-            String minVersion = versionRange.substring(1, versionRange.length() - 2).trim();
-            if (minVersion.isBlank()) {
-                return true;
-            }
-            return compareVersions(version, minVersion) > 0;
-        }
-
-        // 处理 [,max] 格式（<= max）
-        if (versionRange.startsWith("[,]") && versionRange.endsWith("]")) {
-            String maxVersion = versionRange.substring(3, versionRange.length() - 1).trim();
-            if (maxVersion.isBlank()) {
-                return true;
-            }
-            return compareVersions(version, maxVersion) <= 0;
-        }
-
-        // 处理 [,max) 格式（< max）
-        if (versionRange.startsWith("[,)") && versionRange.endsWith(")") && !versionRange.endsWith(",)")) {
-            String maxVersion = versionRange.substring(3, versionRange.length() - 1).trim();
-            if (maxVersion.isBlank()) {
-                return true;
-            }
-            return compareVersions(version, maxVersion) < 0;
-        }
-
-        // 处理 [min,max] 格式
-        if (versionRange.startsWith("[") && versionRange.contains(",") && versionRange.endsWith("]")) {
-            String range = versionRange.substring(1, versionRange.length() - 1);
-            String[] parts = range.split(",", 2);
-            if (parts.length == 2) {
-                String minVersion = parts[0].trim();
-                String maxVersion = parts[1].trim();
-                boolean minOk = minVersion.isBlank() || compareVersions(version, minVersion) >= 0;
-                boolean maxOk = maxVersion.isBlank() || compareVersions(version, maxVersion) <= 0;
-                return minOk && maxOk;
-            }
-        }
-
-        // 如果无法解析版本范围格式，使用简单的字符串包含判断（向后兼容）
-        log.warn("Unsupported version range format: {}, using simple contains check", versionRange);
-        return versionRange.contains(version);
-    }
 
     /**
      * 简单的版本比较方法
@@ -1858,46 +1356,11 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * 这是一个简化实现，适用于大多数常见的版本号格式（如 3.5.3, 2.17.0 等）
      * 对于复杂的版本号格式，建议使用专门的版本比较库（如 org.apache.maven.artifact.versioning.DefaultArtifactVersion）
      */
-    private int compareVersions(String version1, String version2) {
-        if (version1 == null && version2 == null) return 0;
-        if (version1 == null) return -1;
-        if (version2 == null) return 1;
-
-        // 移除常见的版本后缀（如 -SNAPSHOT, -RELEASE 等）
-        String v1 = version1.replaceAll("-.*$", "");
-        String v2 = version2.replaceAll("-.*$", "");
-
-        // 按点号分割版本号
-        String[] parts1 = v1.split("\\.");
-        String[] parts2 = v2.split("\\.");
-
-        int maxLength = Math.max(parts1.length, parts2.length);
-        for (int i = 0; i < maxLength; i++) {
-            int part1 = i < parts1.length ? parseVersionPart(parts1[i]) : 0;
-            int part2 = i < parts2.length ? parseVersionPart(parts2[i]) : 0;
-
-            if (part1 < part2) return -1;
-            if (part1 > part2) return 1;
-        }
-
-        return 0;
-    }
 
     /**
      * 解析版本号的单个部分（如 "3"、"17"、"RC2" 等）
      * 尝试解析为数字，如果无法解析则返回 0
      */
-    private int parseVersionPart(String part) {
-        if (part == null || part.isBlank()) return 0;
-        try {
-            // 移除非数字字符，只保留数字部分
-            String digits = part.replaceAll("[^0-9]", "");
-            if (digits.isEmpty()) return 0;
-            return Integer.parseInt(digits);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
-    }
 
     /**
      * 将 Map 格式的检测结果转换为 DetectResponse DTO（统一格式）
@@ -2004,6 +1467,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                         violation.setRiskLevel((String) violMap.get("riskLevel"));
                         violation.setViolationDesc((String) violMap.get("violationDesc"));
                         violation.setModule((String) violMap.get("module"));
+                        violation.setComponentName((String) violMap.get("componentName"));
                         violations.add(violation);
                     }
                     moduleResult.setViolations(violations);
@@ -2047,6 +1511,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     violation.setActualValue((String) violMap.get("actualValue"));
                     violation.setRiskLevel((String) violMap.get("riskLevel"));
                     violation.setViolationDesc((String) violMap.get("violationDesc"));
+                    violation.setComponentName((String) violMap.get("componentName"));
                     violationInfos.add(violation);
                 }
                 moduleResult.setViolations(violationInfos);
@@ -2058,4 +1523,3 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         return response;
     }
 }
-

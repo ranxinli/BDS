@@ -6,7 +6,10 @@ import com.company.baseline.dto.BaselineRuleCreateRequest;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.service.RuleService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/rule")
 @RequiredArgsConstructor
+@Validated
 public class RuleController {
 
     private final RuleService ruleService;
@@ -45,9 +49,20 @@ public class RuleController {
         return ApiResponse.ok(created);
     }
 
+    /**
+     * 查询基线规则列表（分页）
+     * 
+     * @param pageNo 页码，必须 >= 1，默认为 1
+     * @param pageSize 每页大小，必须在 1-100 之间，默认为 10
+     * @return 分页规则列表
+     */
     @GetMapping("/list")
-    public ApiResponse<Page<BaselineRule>> list(@RequestParam(value = "pageNo", required = false,defaultValue = "1") Integer pageNo,
-                                                @RequestParam(value = "pageSize", required = false,defaultValue = "10") Integer pageSize) {
+    public ApiResponse<Page<BaselineRule>> list(
+            @RequestParam(value = "pageNo", required = false, defaultValue = "1") 
+            @Min(value = 1, message = "页码必须大于等于1") Integer pageNo,
+            @RequestParam(value = "pageSize", required = false, defaultValue = "10") 
+            @Min(value = 1, message = "每页大小必须大于等于1") 
+            @Max(value = 100, message = "每页大小不能超过100") Integer pageSize) {
         return ApiResponse.ok(ruleService.listRules(pageNo, pageSize));
     }
 

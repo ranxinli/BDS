@@ -321,6 +321,11 @@ public class DetectResponse {
          */
         private String module;
         
+        /**
+         * 组件名称（组件类型违规时使用）
+         */
+        private String componentName;
+        
         // Getters and Setters
         public String getRuleId() {
             return ruleId;
@@ -376,6 +381,14 @@ public class DetectResponse {
         
         public void setModule(String module) {
             this.module = module;
+        }
+        
+        public String getComponentName() {
+            return componentName;
+        }
+        
+        public void setComponentName(String componentName) {
+            this.componentName = componentName;
         }
     }
 }
