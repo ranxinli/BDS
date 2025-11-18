@@ -4,7 +4,10 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
+import jakarta.annotation.PostConstruct;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
@@ -13,8 +16,16 @@ import java.util.List;
 
 @Component
 public class JwtUtil {
-    private final Key key = Keys.hmacShaKeyFor("ReplaceWithYourVerySecretKeyReplaceWithYour".getBytes(StandardCharsets.UTF_8));
-    private final long ttl = 1000L * 60 * 60 * 2; // 2小时
+    @Value("${jwt.secret}")
+    private String secret;
+    @Value("${jwt.ttl-ms:7200000}")
+    private long ttl;
+    private Key key;
+
+    @PostConstruct
+    public void init() {
+        this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+    }
 
     public String generateToken(String userId, String username, String role, List<String> authorities) {
         return Jwts.builder()
@@ -22,6 +33,7 @@ public class JwtUtil {
                 .claim("username", username)
                 .claim("role", role)
                 .claim("authorities", authorities)
+                .setIssuedAt(new Date())
                 .setExpiration(new Date(System.currentTimeMillis() + ttl))
                 .signWith(key)
                 .compact();

@@ -70,6 +70,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 token = authHeader.substring(7);
             }
             if (token == null || token.isBlank()) {
+                String xToken = request.getHeader("X-Token");
+                if (xToken != null && !xToken.isBlank()) {
+                    token = xToken;
+                }
+            }
+            if (token == null || token.isBlank()) {
                 writeUnauthorized(response, "未提供认证令牌");
                 return;
             }

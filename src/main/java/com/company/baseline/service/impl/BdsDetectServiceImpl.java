@@ -2,6 +2,7 @@ package com.company.baseline.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.company.baseline.Executors.BaselineThreadPool;
+import com.company.baseline.dto.ModuleInfo;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.entity.DetectedComponent;
 import com.company.baseline.entity.DetectionResult;
@@ -372,15 +373,15 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
         List<CompletableFuture<Map<String, Object>>> futures = modules.stream()
                 .map(module -> CompletableFuture.supplyAsync(() -> {
-                    log.debug("Processing module: {} at path: {}", module.name, module.path);
+                    log.debug("Processing module: {} at path: {}", module.getName(), module.getPath());
                     try {
                         return detectModule(module, allRules, workDir);
                     } catch (Exception ex) {
-                        log.error("Module detection failed: {} at path {}", module.name, module.path, ex);
+                        log.error("Module detection failed: {} at path {}", module.getName(), module.getPath(), ex);
                         // 返回空结果，避免中断其他模块
                         Map<String, Object> emptyResult = new HashMap<>();
-                        emptyResult.put("moduleName", module.name);
-                        emptyResult.put("modulePath", module.path);
+                        emptyResult.put("moduleName", module.getName());
+                        emptyResult.put("modulePath", module.getPath());
                         emptyResult.put("components", Collections.emptyList());
                         emptyResult.put("violations", Collections.emptyList());
                         return emptyResult;
@@ -422,41 +423,28 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         return resp;
     }
 
-    /**
-     * 模块信息封装类
-     */
-    private static class ModuleInfo {
-        final String name;
-        final Path path;
-        final File pomFile;
-
-        ModuleInfo(String name, Path path, File pomFile) {
-            this.name = name;
-            this.path = path;
-            this.pomFile = pomFile;
-        }
-    }
+  
 
     /**
      * 检测单个模块
      */
     private Map<String, Object> detectModule(ModuleInfo module, List<BaselineRule> allRules, Path rootDir) throws Exception {
-        List<Map<String, String>> dependencies = parsePomDependencies(module.pomFile);
+        List<Map<String, String>> dependencies = parsePomDependencies(module.getPomFile());
         
         // 3) 解析模块的本地配置文件（YAML 和 Properties），从模块目录开始
-        Map<String, Object> localConfigs = parseLocalConfigs(module.path.toFile());
+        Map<String, Object> localConfigs = parseLocalConfigs(module.getPath().toFile());
         
         // 3.1) 检测是否使用了配置中心，如果使用了则连接到待检测项目的配置中心获取远程配置并合并（远程优先）
         // 注意：这里连接的是待检测项目的配置中心，而不是检测项目自身的配置中心
         String configCenterType = detectConfigCenter(dependencies);
         if (configCenterType != null) {
             log.info("Module {} detected config center: {} in target project, fetching remote configurations from target project's config center", 
-                    module.name, configCenterType);
+                    module.getName(), configCenterType);
             Map<String, Object> remoteConfigs = fetchRemoteConfig(configCenterType, localConfigs);
             // 合并配置：远程配置优先，本地配置作为补充
             localConfigs = mergeConfigs(remoteConfigs, localConfigs);
             log.info("Module {} merged {} remote config items from target project's config center with local configs, total: {}", 
-                    module.name, remoteConfigs.size(), localConfigs.size());
+                    module.getName(), remoteConfigs.size(), localConfigs.size());
         }
 
         // 4) 筛选规则：只保留模块中实际使用的组件对应的规则
@@ -482,7 +470,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     "name", dep.get("artifactId"),
                     "version", dep.get("version"),
                     "source", "Maven POM",
-                    "module", module.name
+                    "module", module.getName()
             ));
         }
 
@@ -500,7 +488,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     
                     if (actualVersion == null) {
                         Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), null, "组件版本为空", matchedComponentName);
-                        v.put("module", module.name);
+                        v.put("module", module.getName());
                         violations.add(v);
                         continue;
                     }
@@ -519,13 +507,13 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     
                     // 如果 matchParam 为空，无法进行版本检查
                     if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
-                        log.warn("Module {}: Component rule {} has empty matchParam, cannot check version", module.name, rule.getRuleId());
+                        log.warn("Module {}: Component rule {} has empty matchParam, cannot check version", module.getName(), rule.getRuleId());
                         continue;
                     }
                     
                     if (!RuleMatcher.matches(versionRule, actualVersion)) {
                         Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), actualVersion, "组件版本不满足基线", matchedComponentName);
-                        v.put("module", module.name);
+                        v.put("module", module.getName());
                         violations.add(v);
                     }
                 }
@@ -541,7 +529,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     if (!componentMatch.isPresent()) {
                         // 组件不存在，跳过该规则
                         log.debug("Module {}: Skipping config rule {} - component {} not found in dependencies", 
-                                module.name, rule.getRuleId(), rule.getComponentName());
+                                module.getName(), rule.getRuleId(), rule.getComponentName());
                         continue;
                     }
                 }
@@ -551,7 +539,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                 if (actual == null) {
                     // 配置项不存在，视为违规
                     Map<String, Object> v = violation(rule, rule.getConfigKey(), getExpectedValue(rule), null, "配置项不存在");
-                    v.put("module", module.name);
+                    v.put("module", module.getName());
                     violations.add(v);
                     continue;
                 }
@@ -564,13 +552,13 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                 
                 // 如果 matchParam 为空，无法进行匹配
                 if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
-                    log.warn("Module {}: Config rule {} has empty matchParam, cannot check config value", module.name, rule.getRuleId());
+                    log.warn("Module {}: Config rule {} has empty matchParam, cannot check config value", module.getName(), rule.getRuleId());
                     continue;
                 }
                 
                 if (!RuleMatcher.matches(rule, actual)) {
                     Map<String, Object> v = violation(rule, rule.getConfigKey(), getExpectedValue(rule), actual, "配置不满足基线");
-                    v.put("module", module.name);
+                    v.put("module", module.getName());
                     violations.add(v);
                 }
             }
@@ -581,8 +569,8 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
         // 8) 组装模块结果
         Map<String, Object> moduleResult = new HashMap<>();
-        moduleResult.put("moduleName", module.name);
-        moduleResult.put("modulePath", module.path.toString().replace(File.separator, "/"));
+        moduleResult.put("moduleName", module.getName());
+        moduleResult.put("modulePath", module.getPath().toString().replace(File.separator, "/"));
         moduleResult.put("components", detectedComponents);
         moduleResult.put("violations", violations);
         moduleResult.put("riskLevel", moduleRiskLevel);
@@ -760,53 +748,6 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                                                            String parentVersion) throws Exception {
         return parsePomDependencies(pomFile);
     }
-    
-
-
-    /**
-     * 从 Model 中提取 properties
-     */
-    
-    /**
-     * 从 Model 中提取 dependencyManagement
-     */
-    
-    /**
-     * 解析版本变量（简单的变量替换）
-     */
-    
-    /**
-     * 判断版本是否看起来像项目版本（而不是依赖版本）
-     * 项目版本通常是简单的格式，如 "1.0-SNAPSHOT"、"1.0.0" 等
-     * 依赖版本通常更复杂，如 "3.1.4"、"2.7.18"、"2022.0.3" 等
-     */
-
-    /**
-     * 根据 artifactId 查找对应的版本属性键
-     * 例如：spring-boot-starter-web -> spring-boot.version
-     *      mybatis-plus-boot-starter -> mybatis-plus.version
-     */
-
-
-    /**
-     * 解析版本字符串，处理变量替换和默认值
-     * 
-     * @param version 原始版本字符串（可能为 null 或包含 ${xxx}）
-     * @param properties properties 变量映射
-     * @param parentVersion 父 POM 版本
-     * @param groupId 依赖的 groupId（用于从 dependencyManagement 查找）
-     * @param artifactId 依赖的 artifactId（用于从 dependencyManagement 查找）
-     * @param dependencyManagement dependencyManagement 中的版本映射
-     * @return 解析后的版本字符串
-     */
-
-    /**
-     * 判断版本字符串是否看起来像 Spring Boot 版本格式
-     * Spring Boot 版本通常是 3 位数字格式，如 2.7.18, 3.1.4, 3.2.0 等
-     * 
-     * @param version 版本字符串
-     * @return true 如果看起来像 Spring Boot 版本
-     */
 
     /**
      * 递归解析待检测项目中所有配置文件（YAML 和 Properties），并拍平成 key->value 的 Map
@@ -1328,40 +1269,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         }
     }
 
-    /**
-     * 判断版本是否在指定的版本范围内
-     * 
-     * 支持的版本范围格式：
-     * - [3.5.3,) 表示 >= 3.5.3
-     * - (3.5.3,) 表示 > 3.5.3
-     * - [,3.5.3] 表示 <= 3.5.3
-     * - [,3.5.3) 表示 < 3.5.3
-     * - [3.5.3,3.6.0] 表示 3.5.3 <= version <= 3.6.0
-     * 
-     * 当前实现为简化版本，使用字符串包含判断（适用于大多数情况）
-     * 如果需要更精确的语义化版本比较，可以升级为使用专门的版本比较库
-     * 
-     * @param version 实际版本号
-     * @param versionRange 版本范围字符串
-     * @return true 表示版本在范围内，false 表示不在范围内
-     */
-
-    /**
-     * 简单的版本比较方法
-     * 比较两个版本号，返回：
-     * - 负数：version1 < version2
-     * - 0：version1 == version2
-     * - 正数：version1 > version2
-     * 
-     * 这是一个简化实现，适用于大多数常见的版本号格式（如 3.5.3, 2.17.0 等）
-     * 对于复杂的版本号格式，建议使用专门的版本比较库（如 org.apache.maven.artifact.versioning.DefaultArtifactVersion）
-     */
-
-    /**
-     * 解析版本号的单个部分（如 "3"、"17"、"RC2" 等）
-     * 尝试解析为数字，如果无法解析则返回 0
-     */
-
+   
     /**
      * 将 Map 格式的检测结果转换为 DetectResponse DTO（统一格式）
      * 

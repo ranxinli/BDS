@@ -17,6 +17,7 @@ mybatis-plus:
 # JWT 密钥（UAT 环境，请使用强密钥）
 jwt:
   secret: ${JWT_SECRET:UatSecretKeyForJWTTokenGenerationChangeMe123456789}
+  ttl-ms: 7200000
 
 # 日志配置（UAT 环境）
 logging:

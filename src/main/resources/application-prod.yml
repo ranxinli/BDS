@@ -25,6 +25,7 @@ mybatis-plus:
 # JWT 密钥（生产环境，必须使用强密钥，建议通过环境变量配置）
 jwt:
   secret: ${JWT_SECRET:ProdSecretKeyForJWTTokenGenerationChangeMe123456789}
+  ttl-ms: ${JWT_TTL_MS:7200000}
 
 # 日志配置（生产环境，只记录重要日志）
 logging:
