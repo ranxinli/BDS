@@ -2,6 +2,7 @@ package com.company.baseline.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.company.baseline.Executors.BaselineThreadPool;
+import com.company.baseline.dto.RepoPathInfo;
 import com.company.baseline.dto.ModuleInfo;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.entity.DetectedComponent;
@@ -95,8 +96,8 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         try {
             // 1) 准备仓库目录（可能是克隆出来的临时目录，也可能是传入的本地路径）
             RepoPathInfo repoInfo = prepareRepo(gitPath, branch);
-            workDir = repoInfo.path;
-            isTempDir = repoInfo.isTemp;
+            workDir = repoInfo.getPath();
+            isTempDir = repoInfo.isTemp();
             
             // 2) 判断是单体项目还是多模块项目
             File rootPom = workDir.resolve("pom.xml").toFile();
@@ -671,15 +672,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     /**
      * 仓库路径信息封装类
      */
-    private static class RepoPathInfo {
-        final Path path;
-        final boolean isTemp; // true 表示是临时目录（需要删除），false 表示是本地路径（不删除）
-
-        RepoPathInfo(Path path, boolean isTemp) {
-            this.path = path;
-            this.isTemp = isTemp;
-        }
-    }
+    
 
     /**
      * 准备仓库目录（支持指定分支）

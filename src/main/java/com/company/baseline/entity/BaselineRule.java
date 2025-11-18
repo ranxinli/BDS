@@ -5,6 +5,9 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.company.baseline.config.JsonTypeHandler;
 import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
 
 import java.time.LocalDateTime;
 
@@ -20,6 +23,9 @@ import java.time.LocalDateTime;
  */
 @Data
 @TableName("baseline_rule")
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class BaselineRule {
     /**
      * 规则唯一标识
@@ -103,4 +109,3 @@ public class BaselineRule {
      */
     private LocalDateTime updateTime;
 }
-

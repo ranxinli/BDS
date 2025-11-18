@@ -1,12 +1,15 @@
 package com.company.baseline.dto;
 
 import java.util.List;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
 
-/**
- * 基线检测响应DTO（统一格式，兼容单体项目和多模块项目）
- * 
- * 设计理念：将单体项目视为只有一个模块的多模块项目，统一返回格式
- */
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class DetectResponse {
     
     /**
@@ -49,74 +52,15 @@ public class DetectResponse {
      */
     private List<ModuleResult> moduleResults;
     
-    // Getters and Setters
-    public String getAuditId() {
-        return auditId;
-    }
     
-    public void setAuditId(String auditId) {
-        this.auditId = auditId;
-    }
-    
-    public String getProjectType() {
-        return projectType;
-    }
-    
-    public void setProjectType(String projectType) {
-        this.projectType = projectType;
-    }
-    
-    public String getOverallRiskLevel() {
-        return overallRiskLevel;
-    }
-    
-    public void setOverallRiskLevel(String overallRiskLevel) {
-        this.overallRiskLevel = overallRiskLevel;
-    }
-    
-    public String getOverallAction() {
-        return overallAction;
-    }
-    
-    public void setOverallAction(String overallAction) {
-        this.overallAction = overallAction;
-    }
-    
-    public Integer getModuleCount() {
-        return moduleCount;
-    }
-    
-    public void setModuleCount(Integer moduleCount) {
-        this.moduleCount = moduleCount;
-    }
-    
-    public Integer getTotalComponents() {
-        return totalComponents;
-    }
-    
-    public void setTotalComponents(Integer totalComponents) {
-        this.totalComponents = totalComponents;
-    }
-    
-    public Integer getTotalViolations() {
-        return totalViolations;
-    }
-    
-    public void setTotalViolations(Integer totalViolations) {
-        this.totalViolations = totalViolations;
-    }
-    
-    public List<ModuleResult> getModuleResults() {
-        return moduleResults;
-    }
-    
-    public void setModuleResults(List<ModuleResult> moduleResults) {
-        this.moduleResults = moduleResults;
-    }
     
     /**
      * 模块检测结果
      */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class ModuleResult {
         /**
          * 模块名称
@@ -158,75 +102,15 @@ public class DetectResponse {
          */
         private List<ViolationInfo> violations;
         
-        // Getters and Setters
-        public String getModuleName() {
-            return moduleName;
-        }
-        
-        public void setModuleName(String moduleName) {
-            this.moduleName = moduleName;
-        }
-        
-        public String getModulePath() {
-            return modulePath;
-        }
-        
-        public void setModulePath(String modulePath) {
-            this.modulePath = modulePath;
-        }
-        
-        public String getRiskLevel() {
-            return riskLevel;
-        }
-        
-        public void setRiskLevel(String riskLevel) {
-            this.riskLevel = riskLevel;
-        }
-        
-        public String getAction() {
-            return action;
-        }
-        
-        public void setAction(String action) {
-            this.action = action;
-        }
-        
-        public Integer getComponentCount() {
-            return componentCount;
-        }
-        
-        public void setComponentCount(Integer componentCount) {
-            this.componentCount = componentCount;
-        }
-        
-        public Integer getViolationCount() {
-            return violationCount;
-        }
-        
-        public void setViolationCount(Integer violationCount) {
-            this.violationCount = violationCount;
-        }
-        
-        public List<ComponentInfo> getComponents() {
-            return components;
-        }
-        
-        public void setComponents(List<ComponentInfo> components) {
-            this.components = components;
-        }
-        
-        public List<ViolationInfo> getViolations() {
-            return violations;
-        }
-        
-        public void setViolations(List<ViolationInfo> violations) {
-            this.violations = violations;
-        }
     }
     
     /**
      * 组件信息
      */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class ComponentInfo {
         /**
          * 组件名称
@@ -248,43 +132,15 @@ public class DetectResponse {
          */
         private String module;
         
-        // Getters and Setters
-        public String getName() {
-            return name;
-        }
-        
-        public void setName(String name) {
-            this.name = name;
-        }
-        
-        public String getVersion() {
-            return version;
-        }
-        
-        public void setVersion(String version) {
-            this.version = version;
-        }
-        
-        public String getSource() {
-            return source;
-        }
-        
-        public void setSource(String source) {
-            this.source = source;
-        }
-        
-        public String getModule() {
-            return module;
-        }
-        
-        public void setModule(String module) {
-            this.module = module;
-        }
     }
     
     /**
      * 违规项信息
      */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class ViolationInfo {
         /**
          * 规则ID
@@ -326,70 +182,6 @@ public class DetectResponse {
          */
         private String componentName;
         
-        // Getters and Setters
-        public String getRuleId() {
-            return ruleId;
-        }
-        
-        public void setRuleId(String ruleId) {
-            this.ruleId = ruleId;
-        }
-        
-        public String getConfigKey() {
-            return configKey;
-        }
-        
-        public void setConfigKey(String configKey) {
-            this.configKey = configKey;
-        }
-        
-        public String getExpectedValue() {
-            return expectedValue;
-        }
-        
-        public void setExpectedValue(String expectedValue) {
-            this.expectedValue = expectedValue;
-        }
-        
-        public String getActualValue() {
-            return actualValue;
-        }
-        
-        public void setActualValue(String actualValue) {
-            this.actualValue = actualValue;
-        }
-        
-        public String getRiskLevel() {
-            return riskLevel;
-        }
-        
-        public void setRiskLevel(String riskLevel) {
-            this.riskLevel = riskLevel;
-        }
-        
-        public String getViolationDesc() {
-            return violationDesc;
-        }
-        
-        public void setViolationDesc(String violationDesc) {
-            this.violationDesc = violationDesc;
-        }
-        
-        public String getModule() {
-            return module;
-        }
-        
-        public void setModule(String module) {
-            this.module = module;
-        }
-        
-        public String getComponentName() {
-            return componentName;
-        }
-        
-        public void setComponentName(String componentName) {
-            this.componentName = componentName;
-        }
     }
 }
 

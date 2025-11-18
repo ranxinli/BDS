@@ -3,11 +3,17 @@ package com.company.baseline.entity;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
 
 import java.time.LocalDateTime;
 
 @Data
 @TableName("detection_result")
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class DetectionResult {
     @TableId
     private String resultId;

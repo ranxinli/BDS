@@ -2,6 +2,7 @@ package com.company.baseline.filter;
 
 import com.company.baseline.config.JwtUtil;
 import com.company.baseline.context.RequestUserContext;
+import com.company.baseline.context.RequestUserInfo;
 import com.company.baseline.dto.ApiResponse;
 import com.company.baseline.exception.ErrorCode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -90,7 +91,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             List<String> authorities = (List<String>) claims.get("authorities");
 
             // 写入 ThreadLocal
-            RequestUserContext.UserInfo info = new RequestUserContext.UserInfo();
+            RequestUserInfo info = new RequestUserInfo();
             info.setUserId(userId);
             info.setUsername(username);
             info.setRole(Objects.requireNonNullElse(role, "USER"));
