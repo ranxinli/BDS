@@ -8,6 +8,8 @@ import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.entity.DetectedComponent;
 import com.company.baseline.entity.DetectionResult;
 import com.company.baseline.entity.ViolationDetail;
+import com.company.baseline.exception.BusinessException;
+import com.company.baseline.exception.ErrorCode;
 import com.company.baseline.mapper.BaselineRuleMapper;
 import com.company.baseline.mapper.DetectedComponentMapper;
 import com.company.baseline.mapper.DetectionResultMapper;
@@ -749,13 +751,17 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         String targetBranch = (branch == null || branch.isBlank()) ? "main" : branch;
         log.info("Cloning remote repository {} branch {} to temporary directory: {} (base temp dir: {})", 
                 gitPath, targetBranch, tmp, tempBaseDir);
-        Git.cloneRepository()
-                .setURI(gitPath)
-                .setDirectory(tmp.toFile())
-                .setBranch(targetBranch)
-                .setCloneAllBranches(false)
-                .call()
-                .close();
+        try {
+            Git.cloneRepository()
+                    .setURI(gitPath)
+                    .setDirectory(tmp.toFile())
+                    .setBranch(targetBranch)
+                    .setCloneAllBranches(false)
+                    .call()
+                    .close();
+        }catch (Exception e){
+            throw new BusinessException(ErrorCode.GIT_PULL_FAILED);
+        }
         return new RepoPathInfo(tmp, true); // 临时目录，需要删除
     }
 
