@@ -206,7 +206,9 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         // 4) 加载基线规则
         List<BaselineRule> allRules = baselineRuleMapper.selectList(null);
         
-        // 5) 筛选规则：只保留项目中实际使用的组件对应的规则
+        // 5) 筛选规则：
+        //    - 组件类型规则：只保留项目中实际使用的组件对应的规则
+        //    - 配置类型规则：保留通用配置（componentName="common"）和项目使用的组件配置
         Set<String> projectComponents = dependencies.stream()
                 .map(d -> d.get("artifactId"))
                 .filter(Objects::nonNull)
@@ -218,12 +220,24 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     if (rule.getComponentName() == null || rule.getComponentName().isBlank()) {
                         return false;
                     }
-                    return projectComponents.contains(rule.getComponentName().toLowerCase());
+                    String componentNameLower = rule.getComponentName().toLowerCase();
+                    
+                    // 如果是配置类型规则，需要包含通用配置（componentName="common"）
+                    if ("config".equalsIgnoreCase(rule.getCheckType())) {
+                        // 通用配置或项目使用的组件配置
+                        return "common".equalsIgnoreCase(componentNameLower) 
+                                || projectComponents.contains(componentNameLower);
+                    } else {
+                        // 组件类型规则：只保留项目使用的组件
+                        return projectComponents.contains(componentNameLower);
+                    }
                 })
                 .collect(Collectors.toList());
         
-        log.debug("Loaded {} rules from DB, filtered to {} rules for project components", 
-                allRules.size(), filteredRules.size());
+        log.debug("Loaded {} rules from DB, filtered to {} rules (components: {}, configs including common: {})", 
+                allRules.size(), filteredRules.size(), 
+                filteredRules.stream().filter(r -> "component".equalsIgnoreCase(r.getCheckType())).count(),
+                filteredRules.stream().filter(r -> "config".equalsIgnoreCase(r.getCheckType())).count());
 
         // Compare
         List<Map<String, Object>> violations = new ArrayList<>();
@@ -285,17 +299,29 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             }
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("config")) {
                 // 配置项检查：根据 matchType 进行匹配
-                // 如果配置项规则有关联的组件名称，需要先检查组件是否存在
+                // 支持两种类型的配置规则：
+                // 1. 通用配置（componentName="common"）：直接检查
+                // 2. 组件配置（componentName=具体组件名）：需要先检查组件是否存在
                 if (rule.getComponentName() != null && !rule.getComponentName().isBlank()) {
-                    Optional<Map<String, String>> componentMatch = dependencies.stream()
-                            .filter(d -> rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
-                            .findFirst();
+                    String componentName = rule.getComponentName();
                     
-                    if (!componentMatch.isPresent()) {
-                        // 组件不存在，跳过该规则
-                        log.debug("Skipping config rule {} - component {} not found in dependencies", 
-                                rule.getRuleId(), rule.getComponentName());
-                        continue;
+                    // 如果是通用配置，直接检查
+                    if ("common".equalsIgnoreCase(componentName)) {
+                        log.debug("Checking common config rule {}: {}", rule.getRuleId(), rule.getConfigKey());
+                    } else {
+                        // 如果是组件配置，需要先检查组件是否存在
+                        Optional<Map<String, String>> componentMatch = dependencies.stream()
+                                .filter(d -> componentName.equalsIgnoreCase(d.get("artifactId")))
+                                .findFirst();
+                        
+                        if (!componentMatch.isPresent()) {
+                            // 组件不存在，跳过该规则
+                            log.debug("Skipping config rule {} - component {} not found in dependencies", 
+                                    rule.getRuleId(), componentName);
+                            continue;
+                        }
+                        log.debug("Checking config rule {} for component {}: {}", 
+                                rule.getRuleId(), componentName, rule.getConfigKey());
                     }
                 }
                 
@@ -448,7 +474,9 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     module.getName(), remoteConfigs.size(), localConfigs.size());
         }
 
-        // 4) 筛选规则：只保留模块中实际使用的组件对应的规则
+        // 4) 筛选规则：
+        //    - 组件类型规则：只保留模块中实际使用的组件对应的规则
+        //    - 配置类型规则：保留通用配置（componentName="common"）和模块使用的组件配置
         Set<String> moduleComponents = dependencies.stream()
                 .map(d -> d.get("artifactId"))
                 .filter(Objects::nonNull)
@@ -460,7 +488,17 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                     if (rule.getComponentName() == null || rule.getComponentName().isBlank()) {
                         return false;
                     }
-                    return moduleComponents.contains(rule.getComponentName().toLowerCase());
+                    String componentNameLower = rule.getComponentName().toLowerCase();
+                    
+                    // 如果是配置类型规则，需要包含通用配置（componentName="common"）
+                    if ("config".equalsIgnoreCase(rule.getCheckType())) {
+                        // 通用配置或模块使用的组件配置
+                        return "common".equalsIgnoreCase(componentNameLower) 
+                                || moduleComponents.contains(componentNameLower);
+                    } else {
+                        // 组件类型规则：只保留模块使用的组件
+                        return moduleComponents.contains(componentNameLower);
+                    }
                 })
                 .collect(Collectors.toList());
 
@@ -521,17 +559,30 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             }
             if (rule.getCheckType() != null && rule.getCheckType().equalsIgnoreCase("config")) {
                 // 配置项检查：根据 matchType 进行匹配
-                // 如果配置项规则有关联的组件名称，需要先检查组件是否存在
+                // 支持两种类型的配置规则：
+                // 1. 通用配置（componentName="common"）：直接检查
+                // 2. 组件配置（componentName=具体组件名）：需要先检查组件是否存在
                 if (rule.getComponentName() != null && !rule.getComponentName().isBlank()) {
-                    Optional<Map<String, String>> componentMatch = dependencies.stream()
-                            .filter(d -> rule.getComponentName().equalsIgnoreCase(d.get("artifactId")))
-                            .findFirst();
+                    String componentName = rule.getComponentName();
                     
-                    if (!componentMatch.isPresent()) {
-                        // 组件不存在，跳过该规则
-                        log.debug("Module {}: Skipping config rule {} - component {} not found in dependencies", 
-                                module.getName(), rule.getRuleId(), rule.getComponentName());
-                        continue;
+                    // 如果是通用配置，直接检查
+                    if ("common".equalsIgnoreCase(componentName)) {
+                        log.debug("Module {}: Checking common config rule {}: {}", 
+                                module.getName(), rule.getRuleId(), rule.getConfigKey());
+                    } else {
+                        // 如果是组件配置，需要先检查组件是否存在
+                        Optional<Map<String, String>> componentMatch = dependencies.stream()
+                                .filter(d -> componentName.equalsIgnoreCase(d.get("artifactId")))
+                                .findFirst();
+                        
+                        if (!componentMatch.isPresent()) {
+                            // 组件不存在，跳过该规则
+                            log.debug("Module {}: Skipping config rule {} - component {} not found in dependencies", 
+                                    module.getName(), rule.getRuleId(), componentName);
+                            continue;
+                        }
+                        log.debug("Module {}: Checking config rule {} for component {}: {}", 
+                                module.getName(), rule.getRuleId(), componentName, rule.getConfigKey());
                     }
                 }
                 
