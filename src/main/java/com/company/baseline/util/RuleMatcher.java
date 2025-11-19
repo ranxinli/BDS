@@ -77,6 +77,7 @@ public class RuleMatcher {
      * matchParam 可以是：
      * - 简单字符串：直接作为期望值
      * - JSON 对象：{"expected":"value","caseSensitive":false}
+     * - JSON 字符串："value" -> 提取字符串值作为期望值
      */
     private static boolean matchesEquals(String matchParam, String actualValue) {
         if (actualValue == null) {
@@ -84,9 +85,10 @@ public class RuleMatcher {
         }
         
         try {
-            // 尝试解析为 JSON 对象
+            // 尝试解析为 JSON
             JsonNode jsonNode = objectMapper.readTree(matchParam);
             if (jsonNode.isObject()) {
+                // JSON 对象格式：{"expected":"value","caseSensitive":false}
                 JsonNode expectedNode = jsonNode.get("expected");
                 if (expectedNode == null || !expectedNode.isTextual()) {
                     log.warn("Invalid EQUALS matchParam JSON format, expected field missing or not string");
@@ -100,6 +102,10 @@ public class RuleMatcher {
                 } else {
                     return expected.equalsIgnoreCase(actualValue);
                 }
+            } else if (jsonNode.isTextual()) {
+                // JSON 字符串格式："value" -> 提取字符串值作为期望值
+                String expected = jsonNode.asText();
+                return expected.equals(actualValue);
             }
         } catch (Exception e) {
             // 不是 JSON 格式，当作普通字符串处理
@@ -120,9 +126,10 @@ public class RuleMatcher {
         }
         
         try {
-            // 尝试解析为 JSON 对象
+            // 尝试解析为 JSON
             JsonNode jsonNode = objectMapper.readTree(matchParam);
             if (jsonNode.isObject()) {
+                // JSON 对象格式：{"pattern":"...","flags":"..."}
                 JsonNode patternNode = jsonNode.get("pattern");
                 if (patternNode == null || !patternNode.isTextual()) {
                     log.warn("Invalid REGEX matchParam JSON format, pattern field missing or not string");
@@ -144,12 +151,17 @@ public class RuleMatcher {
                 
                 Pattern compiledPattern = Pattern.compile(pattern, regexFlags);
                 return compiledPattern.matcher(actualValue).matches();
+            } else if (jsonNode.isTextual()) {
+                // JSON 字符串格式：".*" -> 提取字符串值作为正则表达式
+                String pattern = jsonNode.asText();
+                Pattern compiledPattern = Pattern.compile(pattern);
+                return compiledPattern.matcher(actualValue).matches();
             }
         } catch (Exception e) {
             // 不是 JSON 格式，当作普通正则表达式处理
         }
         
-        // 简单正则表达式匹配
+        // 简单正则表达式匹配（非 JSON 格式）
         try {
             Pattern pattern = Pattern.compile(matchParam);
             return pattern.matcher(actualValue).matches();
@@ -161,7 +173,7 @@ public class RuleMatcher {
     
     /**
      * IN_LIST 匹配：值在列表中
-     * matchParam 格式：JSON 数组，如 ["1","2","3"]
+     * matchParam 格式：JSON 数组，如 ["1","2","3"] 或 JSON 字符串 "[\"1\",\"2\",\"3\"]"
      */
     private static boolean matchesInList(String matchParam, String actualValue) {
         if (actualValue == null) {
@@ -170,6 +182,14 @@ public class RuleMatcher {
         
         try {
             JsonNode jsonNode = objectMapper.readTree(matchParam);
+            
+            // 如果是 JSON 字符串，提取字符串值后再解析
+            if (jsonNode.isTextual()) {
+                String arrayString = jsonNode.asText();
+                // 尝试将提取的字符串再次解析为 JSON
+                jsonNode = objectMapper.readTree(arrayString);
+            }
+            
             if (!jsonNode.isArray()) {
                 log.warn("Invalid IN_LIST matchParam format, expected JSON array");
                 return false;
@@ -193,7 +213,7 @@ public class RuleMatcher {
     
     /**
      * RANGE 匹配：数值区间匹配
-     * matchParam 格式：{"min":1,"max":100,"inclusiveMin":true,"inclusiveMax":false}
+     * matchParam 格式：{"min":1,"max":100,"inclusiveMin":true,"inclusiveMax":false} 或 JSON 字符串 "{\"min\":1,\"max\":100}"
      */
     private static boolean matchesRange(String matchParam, String actualValue) {
         if (actualValue == null) {
@@ -212,6 +232,14 @@ public class RuleMatcher {
             
             // 解析 matchParam
             JsonNode jsonNode = objectMapper.readTree(matchParam);
+            
+            // 如果是 JSON 字符串，提取字符串值后再解析
+            if (jsonNode.isTextual()) {
+                String objectString = jsonNode.asText();
+                // 尝试将提取的字符串再次解析为 JSON
+                jsonNode = objectMapper.readTree(objectString);
+            }
+            
             if (!jsonNode.isObject()) {
                 log.warn("Invalid RANGE matchParam format, expected JSON object");
                 return false;
@@ -248,7 +276,7 @@ public class RuleMatcher {
     
     /**
      * VERSION_RANGE 匹配：版本范围匹配
-     * matchParam 格式：版本范围表达式，如 "[2.17.0,)" 或 JSON {"range":"[2.17.0,)"}
+     * matchParam 格式：版本范围表达式，如 "[2.17.0,)" 或 JSON {"range":"[2.17.0,)"} 或 JSON 字符串 "[2.17.0,)"
      */
     private static boolean matchesVersionRange(String matchParam, String actualValue) {
         if (actualValue == null || actualValue.isBlank()) {
@@ -257,10 +285,14 @@ public class RuleMatcher {
         
         String versionRange;
         try {
-            // 尝试解析为 JSON 对象
+            // 尝试解析为 JSON
             JsonNode jsonNode = objectMapper.readTree(matchParam);
             if (jsonNode.isObject() && jsonNode.has("range")) {
+                // JSON 对象格式：{"range":"[2.17.0,)"}
                 versionRange = jsonNode.get("range").asText();
+            } else if (jsonNode.isTextual()) {
+                // JSON 字符串格式："[2.2.0,)" -> 提取字符串值（去掉引号）
+                versionRange = jsonNode.asText();
             } else {
                 versionRange = matchParam;
             }

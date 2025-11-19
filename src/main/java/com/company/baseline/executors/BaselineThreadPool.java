@@ -1,4 +1,4 @@
-package com.company.baseline.Executors;
+package com.company.baseline.executors;
 
 import java.util.concurrent.*;
 import org.slf4j.Logger;

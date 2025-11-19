@@ -1,7 +1,7 @@
 package com.company.baseline.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
-import com.company.baseline.Executors.BaselineThreadPool;
+import com.company.baseline.executors.BaselineThreadPool;
 import com.company.baseline.dto.RepoPathInfo;
 import com.company.baseline.dto.ModuleInfo;
 import com.company.baseline.entity.BaselineRule;
@@ -273,28 +273,30 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                         continue;
                     }
                     
-                    // 如果 matchType 为空，默认使用 VERSION_RANGE
-                    String matchType = rule.getMatchType();
-                    if (matchType == null || matchType.isBlank()) {
-                        matchType = "VERSION_RANGE";
-                    }
-                    
-                    // 如果 matchType 不是 VERSION_RANGE，需要临时创建一个规则用于版本匹配
-                    BaselineRule versionRule = new BaselineRule();
-                    versionRule.setRuleId(rule.getRuleId());
-                    versionRule.setMatchType("VERSION_RANGE");
-                    versionRule.setMatchParam(rule.getMatchParam());
-                    
                     // 如果 matchParam 为空，无法进行版本检查
                     if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
                         log.warn("Component rule {} has empty matchParam, cannot check version", rule.getRuleId());
                         continue;
                     }
                     
-                    if (!RuleMatcher.matches(versionRule, actualVersion)) {
+                    // 严格按照数据库中的 matchType 进行匹配
+                    // 如果 matchType 为空，需要创建临时规则对象，设置默认的 VERSION_RANGE（因为 RuleMatcher 默认使用 EQUALS）
+                    BaselineRule ruleToUse = rule;
+                    String matchType = rule.getMatchType();
+                    if (matchType == null || matchType.isBlank()) {
+                        // matchType 为空时，默认使用 VERSION_RANGE（组件版本检查的默认匹配类型）
+                        BaselineRule tempRule = new BaselineRule();
+                        tempRule.setRuleId(rule.getRuleId());
+                        tempRule.setMatchType("VERSION_RANGE");
+                        tempRule.setMatchParam(rule.getMatchParam());
+                        ruleToUse = tempRule;
+                        matchType = "VERSION_RANGE";
+                    }
+                    
+                    if (!RuleMatcher.matches(ruleToUse, actualVersion)) {
                         Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), actualVersion, "组件版本不满足基线", matchedComponentName);
-                        log.debug("Component violation created: ruleId={}, componentName={}, actualVersion={}", 
-                                rule.getRuleId(), matchedComponentName, actualVersion);
+                        log.debug("Component violation created: ruleId={}, componentName={}, actualVersion={}, matchType={}", 
+                                rule.getRuleId(), matchedComponentName, actualVersion, matchType);
                         violations.add(v);
                     }
                 }
@@ -534,27 +536,31 @@ public class BdsDetectServiceImpl implements BdsDetectService {
                         continue;
                     }
                     
-                    // 如果 matchType 为空，默认使用 VERSION_RANGE
-                    String matchType = rule.getMatchType();
-                    if (matchType == null || matchType.isBlank()) {
-                        matchType = "VERSION_RANGE";
-                    }
-                    
-                    // 如果 matchType 不是 VERSION_RANGE，需要临时创建一个规则用于版本匹配
-                    BaselineRule versionRule = new BaselineRule();
-                    versionRule.setRuleId(rule.getRuleId());
-                    versionRule.setMatchType("VERSION_RANGE");
-                    versionRule.setMatchParam(rule.getMatchParam());
-                    
                     // 如果 matchParam 为空，无法进行版本检查
                     if (rule.getMatchParam() == null || rule.getMatchParam().isBlank()) {
                         log.warn("Module {}: Component rule {} has empty matchParam, cannot check version", module.getName(), rule.getRuleId());
                         continue;
                     }
                     
-                    if (!RuleMatcher.matches(versionRule, actualVersion)) {
+                    // 严格按照数据库中的 matchType 进行匹配
+                    // 如果 matchType 为空，需要创建临时规则对象，设置默认的 VERSION_RANGE（因为 RuleMatcher 默认使用 EQUALS）
+                    BaselineRule ruleToUse = rule;
+                    String matchType = rule.getMatchType();
+                    if (matchType == null || matchType.isBlank()) {
+                        // matchType 为空时，默认使用 VERSION_RANGE（组件版本检查的默认匹配类型）
+                        BaselineRule tempRule = new BaselineRule();
+                        tempRule.setRuleId(rule.getRuleId());
+                        tempRule.setMatchType("VERSION_RANGE");
+                        tempRule.setMatchParam(rule.getMatchParam());
+                        ruleToUse = tempRule;
+                        matchType = "VERSION_RANGE";
+                    }
+                    
+                    if (!RuleMatcher.matches(ruleToUse, actualVersion)) {
                         Map<String, Object> v = violation(rule, "version", getExpectedValue(rule), actualVersion, "组件版本不满足基线", matchedComponentName);
                         v.put("module", module.getName());
+                        log.debug("Module {}: Component violation created: ruleId={}, componentName={}, actualVersion={}, matchType={}", 
+                                module.getName(), rule.getRuleId(), matchedComponentName, actualVersion, matchType);
                         violations.add(v);
                     }
                 }
@@ -722,9 +728,6 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         return resultId;
     }
 
-    /**
-     * 仓库路径信息封装类
-     */
     
 
     /**
