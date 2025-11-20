@@ -306,13 +306,22 @@ public class RuleMatcher {
     
     /**
      * 判断版本是否在指定的版本范围内
-     * 
-     * 支持的版本范围格式：
-     * - [3.5.3,) 表示 >= 3.5.3
-     * - (3.5.3,) 表示 > 3.5.3
-     * - [,3.5.3] 表示 <= 3.5.3
-     * - [,3.5.3) 表示 < 3.5.3
-     * - [3.5.3,3.6.0] 表示 3.5.3 <= version <= 3.6.0
+     *
+     * 支持以下写法（首尾括号决定是否包含端点）：
+     * <pre>
+     *   单边范围：
+     *     [3.5.3,)   表示 version >= 3.5.3
+     *     (3.5.3,)   表示 version >  3.5.3
+     *     [,3.5.3]   表示 version <= 3.5.3
+     *     [,3.5.3)   表示 version <  3.5.3
+     *
+     *   双边范围（混合边界亦可）：
+     *     [3.5.3,3.6.0]   表示 3.5.3 <= version <= 3.6.0
+     *     [3.5.3,3.6.0)   表示 3.5.3 <= version <  3.6.0
+     *     (3.5.3,3.6.0]   表示 3.5.3 <  version <= 3.6.0
+     *     (3.5.3,3.6.0)   表示 3.5.3 <  version <  3.6.0
+     * </pre>
+     * 其中 min / max 为空时表示无限制，例如 `[ , 3.6.0)` 等价于 `[,3.6.0)`.
      */
     private static boolean isVersionInRange(String version, String versionRange) {
         if (version == null || version.isBlank() || versionRange == null || versionRange.isBlank()) {
@@ -323,7 +332,35 @@ public class RuleMatcher {
         versionRange = versionRange.trim();
         version = version.trim();
 
-        // 处理 [min,) 格式（>= min）
+        // 通用格式解析：[min,max]、[min,max)、(min,max]、(min,max)、[min,) 等
+        if ((versionRange.startsWith("[") || versionRange.startsWith("("))
+                && (versionRange.endsWith("]") || versionRange.endsWith(")"))
+                && versionRange.contains(",")) {
+            char startBoundary = versionRange.charAt(0);
+            char endBoundary = versionRange.charAt(versionRange.length() - 1);
+            String inner = versionRange.substring(1, versionRange.length() - 1);
+            String[] parts = inner.split(",", 2);
+            if (parts.length == 2) {
+                String minVersion = parts[0].trim();
+                String maxVersion = parts[1].trim();
+
+                boolean minOk = true;
+                if (!minVersion.isBlank()) {
+                    int cmp = compareVersions(version, minVersion);
+                    minOk = startBoundary == '[' ? cmp >= 0 : cmp > 0;
+                }
+
+                boolean maxOk = true;
+                if (!maxVersion.isBlank()) {
+                    int cmp = compareVersions(version, maxVersion);
+                    maxOk = endBoundary == ']' ? cmp <= 0 : cmp < 0;
+                }
+
+                return minOk && maxOk;
+            }
+        }
+
+        // 处理 [min,) / (min,) / [,max] / [,max) 旧格式（兼容历史数据）
         if (versionRange.startsWith("[") && versionRange.endsWith(",)")) {
             String minVersion = versionRange.substring(1, versionRange.length() - 2).trim();
             if (minVersion.isBlank()) {
@@ -332,7 +369,6 @@ public class RuleMatcher {
             return compareVersions(version, minVersion) >= 0;
         }
 
-        // 处理 (min,) 格式（> min）
         if (versionRange.startsWith("(") && versionRange.endsWith(",)")) {
             String minVersion = versionRange.substring(1, versionRange.length() - 2).trim();
             if (minVersion.isBlank()) {
@@ -341,35 +377,20 @@ public class RuleMatcher {
             return compareVersions(version, minVersion) > 0;
         }
 
-        // 处理 [,max] 格式（<= max）
-        if (versionRange.startsWith("[,]") && versionRange.endsWith("]")) {
-            String maxVersion = versionRange.substring(3, versionRange.length() - 1).trim();
+        if (versionRange.startsWith("[,") && versionRange.endsWith("]")) {
+            String maxVersion = versionRange.substring(2, versionRange.length() - 1).trim();
             if (maxVersion.isBlank()) {
                 return true;
             }
             return compareVersions(version, maxVersion) <= 0;
         }
 
-        // 处理 [,max) 格式（< max）
-        if (versionRange.startsWith("[,)") && versionRange.endsWith(")") && !versionRange.endsWith(",)")) {
-            String maxVersion = versionRange.substring(3, versionRange.length() - 1).trim();
+        if (versionRange.startsWith("[,") && versionRange.endsWith(")")) {
+            String maxVersion = versionRange.substring(2, versionRange.length() - 1).trim();
             if (maxVersion.isBlank()) {
                 return true;
             }
             return compareVersions(version, maxVersion) < 0;
-        }
-
-        // 处理 [min,max] 格式
-        if (versionRange.startsWith("[") && versionRange.contains(",") && versionRange.endsWith("]")) {
-            String range = versionRange.substring(1, versionRange.length() - 1);
-            String[] parts = range.split(",", 2);
-            if (parts.length == 2) {
-                String minVersion = parts[0].trim();
-                String maxVersion = parts[1].trim();
-                boolean minOk = minVersion.isBlank() || compareVersions(version, minVersion) >= 0;
-                boolean maxOk = maxVersion.isBlank() || compareVersions(version, maxVersion) <= 0;
-                return minOk && maxOk;
-            }
         }
 
         // 如果无法解析版本范围格式，使用简单的字符串包含判断（向后兼容）

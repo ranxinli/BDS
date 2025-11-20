@@ -25,7 +25,7 @@ public class BdsDetectController {
      */
     @PostMapping("/detect")
     public ApiResponse<DetectResponse> detect(@Valid @RequestBody DetectRequest req) {
-        DetectResponse result = detectService.detect(req.getGitPath(), req.getBranch());
+        DetectResponse result = detectService.detect(req.getGitPath(), req.getBranch(), req.getProfile());
         return ApiResponse.ok(result);
     }
 }

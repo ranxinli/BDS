@@ -90,7 +90,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      *  - 返回前端需要的检测摘要
      */
     @Override
-    public DetectResponse detect(String gitPath, String branch) {
+    public DetectResponse detect(String gitPath, String branch, String profile) {
         String auditId = "audit-" + System.currentTimeMillis();
         String projectId = UUID.randomUUID().toString();
         Path workDir = null;
@@ -107,11 +107,11 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             
             if (isMultiModule) {
                 log.info("Detected multi-module project, processing each module separately");
-                Map<String, Object> result = detectMultiModule(workDir, auditId, projectId);
+                Map<String, Object> result = detectMultiModule(workDir, auditId, projectId, profile);
                 return convertToDetectResponse(result);
             } else {
                 log.info("Detected single module project");
-                Map<String, Object> result = detectSingleModule(workDir, auditId, projectId);
+                Map<String, Object> result = detectSingleModule(workDir, auditId, projectId, profile);
                 return convertToDetectResponse(result);
             }
         } catch (Exception e) {
@@ -188,18 +188,20 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     /**
      * 检测单体项目
      */
-    private Map<String, Object> detectSingleModule(Path workDir, String auditId, String projectId) throws Exception {
+    private Map<String, Object> detectSingleModule(Path workDir, String auditId, String projectId, String requestedProfile) throws Exception {
         // 2) 解析 POM 依赖
         List<Map<String, String>> dependencies = parsePomDependencies(workDir.resolve("pom.xml").toFile());
         // 3) 解析本地配置文件（YAML 和 Properties），并拍平为点号分隔的键
-        Map<String, Object> localConfigs = parseLocalConfigs(workDir.toFile());
+        ConfigContext configContext = parseLocalConfigs(workDir.toFile(), requestedProfile);
+        Map<String, Object> localConfigs = configContext.getConfigs();
+        String effectiveProfile = configContext.getActiveProfile();
         
         // 3.1) 检测是否使用了配置中心，如果使用了则连接到待检测项目的配置中心获取远程配置并合并（远程优先）
         // 注意：这里连接的是待检测项目的配置中心，而不是检测项目自身的配置中心
         String configCenterType = detectConfigCenter(dependencies);
         if (configCenterType != null) {
             log.info("Detected config center: {} in target project, fetching remote configurations from target project's config center", configCenterType);
-            Map<String, Object> remoteConfigs = fetchRemoteConfig(configCenterType, localConfigs);
+            Map<String, Object> remoteConfigs = fetchRemoteConfig(configCenterType, localConfigs, effectiveProfile);
             // 合并配置：远程配置优先，本地配置作为补充
             localConfigs = mergeConfigs(remoteConfigs, localConfigs);
             log.info("Merged {} remote config items from target project's config center with local configs, total: {}", remoteConfigs.size(), localConfigs.size());
@@ -389,7 +391,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     /**
      * 检测多模块项目
      */
-    private Map<String, Object> detectMultiModule(Path workDir, String auditId, String projectId) throws Exception {
+    private Map<String, Object> detectMultiModule(Path workDir, String auditId, String projectId, String requestedProfile) throws Exception {
         // 1) 获取所有模块路径
         List<ModuleInfo> modules = getModulePaths(workDir);
         log.info("Found {} modules in multi-module project", modules.size());
@@ -402,11 +404,12 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         List<Map<String, Object>> allViolations = new ArrayList<>();
         List<Map<String, Object>> allDetectedComponents = new ArrayList<>();
 
+        final String profileSnapshot = requestedProfile;
         List<CompletableFuture<Map<String, Object>>> futures = modules.stream()
                 .map(module -> CompletableFuture.supplyAsync(() -> {
                     log.debug("Processing module: {} at path: {}", module.getName(), module.getPath());
                     try {
-                        return detectModule(module, allRules, workDir);
+                        return detectModule(module, allRules, workDir, profileSnapshot);
                     } catch (Exception ex) {
                         log.error("Module detection failed: {} at path {}", module.getName(), module.getPath(), ex);
                         // 返回空结果，避免中断其他模块
@@ -459,11 +462,13 @@ public class BdsDetectServiceImpl implements BdsDetectService {
     /**
      * 检测单个模块
      */
-    private Map<String, Object> detectModule(ModuleInfo module, List<BaselineRule> allRules, Path rootDir) throws Exception {
+    private Map<String, Object> detectModule(ModuleInfo module, List<BaselineRule> allRules, Path rootDir, String requestedProfile) throws Exception {
         List<Map<String, String>> dependencies = parsePomDependencies(module.getPomFile());
         
         // 3) 解析模块的本地配置文件（YAML 和 Properties），从模块目录开始
-        Map<String, Object> localConfigs = parseLocalConfigs(module.getPath().toFile());
+        ConfigContext configContext = parseLocalConfigs(module.getPath().toFile(), requestedProfile);
+        Map<String, Object> localConfigs = configContext.getConfigs();
+        String effectiveProfile = configContext.getActiveProfile();
         
         // 3.1) 检测是否使用了配置中心，如果使用了则连接到待检测项目的配置中心获取远程配置并合并（远程优先）
         // 注意：这里连接的是待检测项目的配置中心，而不是检测项目自身的配置中心
@@ -471,7 +476,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         if (configCenterType != null) {
             log.info("Module {} detected config center: {} in target project, fetching remote configurations from target project's config center", 
                     module.getName(), configCenterType);
-            Map<String, Object> remoteConfigs = fetchRemoteConfig(configCenterType, localConfigs);
+            Map<String, Object> remoteConfigs = fetchRemoteConfig(configCenterType, localConfigs, effectiveProfile);
             // 合并配置：远程配置优先，本地配置作为补充
             localConfigs = mergeConfigs(remoteConfigs, localConfigs);
             log.info("Module {} merged {} remote config items from target project's config center with local configs, total: {}", 
@@ -811,44 +816,148 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param root 待检测项目的根目录（或模块目录）
      * @return 拍平后的配置键值对 Map
      */
-    private Map<String, Object> parseLocalConfigs(File root) throws Exception {
+    private ConfigContext parseLocalConfigs(File root, String requestedProfile) throws Exception {
         Map<String, Object> merged = new HashMap<>();
         
         log.debug("Parsing local configs from directory: {}", root.getAbsolutePath());
         
-        // 解析 YAML 文件
         Collection<File> yamlFiles = FileUtils.listFiles(root, new String[]{"yml", "yaml"}, true);
+        Collection<File> propFiles = FileUtils.listFiles(root, new String[]{"properties"}, true);
+        
+        // 先解析通用配置（未带 profile 后缀）
+        parseYamlFiles(filterCommonConfigFiles(yamlFiles), merged);
+        parsePropertyFiles(filterCommonConfigFiles(propFiles), merged);
+        
+        // 根据请求或配置文件解析有效 profile
+        String effectiveProfile = resolveEffectiveProfile(requestedProfile, merged);
+        
+        // 如果识别出了 profile，再解析 profile 对应的配置文件（覆盖通用配置）
+        if (hasText(effectiveProfile)) {
+            parseYamlFiles(filterProfileConfigFiles(yamlFiles, effectiveProfile), merged);
+            parsePropertyFiles(filterProfileConfigFiles(propFiles, effectiveProfile), merged);
+        }
+        
+        log.debug("Parsed {} config items from local configs (profile={})", merged.size(), 
+                hasText(effectiveProfile) ? effectiveProfile : "default");
+        return new ConfigContext(merged, effectiveProfile);
+    }
+
+    /**
+     * 解析指定的 YAML 文件列表并合并
+     */
+    private void parseYamlFiles(Collection<File> files, Map<String, Object> target) {
+        if (files == null || files.isEmpty()) {
+            return;
+        }
         Yaml yaml = new Yaml();
-        for (File f : yamlFiles) {
+        for (File f : files) {
             try (FileInputStream in = new FileInputStream(f)) {
                 Object obj = yaml.load(in);
                 if (obj instanceof Map<?, ?> m) {
-                    mergeMaps(merged, (Map<?, ?>) m, "");
+                    mergeMaps(target, (Map<?, ?>) m, "");
                     log.debug("Parsed YAML file: {}", f.getAbsolutePath());
                 }
             } catch (Exception e) {
                 log.warn("Skip yaml {} due to {}", f.getName(), e.getMessage());
             }
         }
-        
-        // 解析 Properties 文件
-        Collection<File> propFiles = FileUtils.listFiles(root, new String[]{"properties"}, true);
-        for (File f : propFiles) {
+    }
+
+    /**
+     * 解析指定的 Properties 文件列表并合并
+     */
+    private void parsePropertyFiles(Collection<File> files, Map<String, Object> target) {
+        if (files == null || files.isEmpty()) {
+            return;
+        }
+        for (File f : files) {
             try (FileInputStream in = new FileInputStream(f)) {
                 Properties props = new Properties();
                 props.load(in);
-                // Properties 文件已经是扁平结构，直接加入
                 for (String key : props.stringPropertyNames()) {
-                    merged.put(key, props.getProperty(key));
+                    target.put(key, props.getProperty(key));
                 }
                 log.debug("Parsed Properties file: {}", f.getAbsolutePath());
             } catch (Exception e) {
                 log.warn("Skip properties {} due to {}", f.getName(), e.getMessage());
             }
         }
-        
-        log.debug("Parsed {} config items from local configs", merged.size());
-        return merged;
+    }
+
+    /**
+     * 过滤出通用配置文件（未带 profile 后缀）
+     */
+    private List<File> filterCommonConfigFiles(Collection<File> files) {
+        if (files == null || files.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return files.stream()
+                .filter(file -> !isProfileSpecificConfig(file.getName()))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 过滤出与指定 profile 匹配的配置文件
+     */
+    private List<File> filterProfileConfigFiles(Collection<File> files, String profile) {
+        if (files == null || files.isEmpty() || !hasText(profile)) {
+            return Collections.emptyList();
+        }
+        String normalized = profile.trim().toLowerCase();
+        return files.stream()
+                .filter(file -> profileMatches(file.getName(), normalized))
+                .collect(Collectors.toList());
+    }
+
+    private boolean profileMatches(String fileName, String targetProfileLower) {
+        String extracted = extractProfileFromFileName(fileName);
+        if (extracted != null) {
+            return extracted.equalsIgnoreCase(targetProfileLower);
+        }
+        String lowerName = fileName.toLowerCase();
+        return lowerName.contains("-" + targetProfileLower + ".");
+    }
+
+    private boolean isProfileSpecificConfig(String fileName) {
+        return extractProfileFromFileName(fileName) != null;
+    }
+
+    private String extractProfileFromFileName(String fileName) {
+        String lower = fileName.toLowerCase();
+        if ((lower.startsWith("application-") || lower.startsWith("bootstrap-"))
+                && (lower.endsWith(".yml") || lower.endsWith(".yaml") || lower.endsWith(".properties"))) {
+            int dashIdx = lower.indexOf('-');
+            int dotIdx = lower.lastIndexOf('.');
+            if (dashIdx > -1 && dotIdx > dashIdx) {
+                return lower.substring(dashIdx + 1, dotIdx);
+            }
+        }
+        return null;
+    }
+
+    private String resolveEffectiveProfile(String requestedProfile, Map<String, Object> currentConfigs) {
+        if (hasText(requestedProfile)) {
+            return requestedProfile.trim();
+        }
+        String active = getConfigValueFromFlatMap(currentConfigs, "spring.profiles.active");
+        if (!hasText(active)) {
+            active = getConfigValueFromFlatMap(currentConfigs, "spring.profiles.default");
+        }
+        if (hasText(active)) {
+            String[] segments = active.split(",");
+            String candidate = segments.length > 0 ? segments[0].trim() : active.trim();
+            return hasText(candidate) ? candidate : null;
+        }
+        return null;
+    }
+
+    private String buildDefaultNacosDataId(Map<String, Object> localConfigs, String profile) {
+        String appName = getConfigValueFromFlatMap(localConfigs, "spring.application.name");
+        String baseName = hasText(appName) ? appName : "application";
+        if (hasText(profile)) {
+            return baseName + "-" + profile.trim() + ".yml";
+        }
+        return baseName + ".yml";
     }
 
     /**
@@ -1106,7 +1215,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param localConfigs 本地配置文件（用于解析配置中心连接信息）
      * @return 从配置中心获取的配置内容（拍平后的键值对）
      */
-    private Map<String, Object> fetchRemoteConfig(String configCenterType, Map<String, Object> localConfigs) {
+    private Map<String, Object> fetchRemoteConfig(String configCenterType, Map<String, Object> localConfigs, String profile) {
         if (configCenterType == null || localConfigs == null) {
             return new HashMap<>();
         }
@@ -1115,9 +1224,9 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
         try {
             if ("nacos".equalsIgnoreCase(configCenterType)) {
-                remoteConfigs = fetchFromNacos(localConfigs);
+                remoteConfigs = fetchFromNacos(localConfigs, profile);
             } else if ("apollo".equalsIgnoreCase(configCenterType)) {
-                remoteConfigs = fetchFromApollo(localConfigs);
+                remoteConfigs = fetchFromApollo(localConfigs, profile);
             }
         } catch (Exception e) {
             log.warn("Failed to fetch config from {}: {}", configCenterType, e.getMessage(), e);
@@ -1135,7 +1244,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param localConfigs 待检测项目的本地配置文件（已拍平），用于读取 Nacos 连接信息
      * @return 从 Nacos 获取的配置内容（拍平后的键值对）
      */
-    private Map<String, Object> fetchFromNacos(Map<String, Object> localConfigs) throws Exception {
+    private Map<String, Object> fetchFromNacos(Map<String, Object> localConfigs, String profile) throws Exception {
         Map<String, Object> remoteConfigs = new HashMap<>();
 
         // 从待检测项目的配置文件中解析 Nacos 连接配置
@@ -1145,26 +1254,23 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         String dataId = getConfigValueFromFlatMap(localConfigs, "spring.cloud.nacos.config.data-id");
         
         // 如果 data-id 不存在，尝试从应用名称构造
-        if (dataId == null || dataId.isBlank()) {
-            String appName = getConfigValueFromFlatMap(localConfigs, "spring.application.name");
-            if (appName != null && !appName.isBlank()) {
-                dataId = appName + ".yml"; // 默认使用 application-name.yml
-            } else {
-                dataId = "application.yml"; // 默认配置文件名
-            }
+        if (!hasText(dataId)) {
+            dataId = buildDefaultNacosDataId(localConfigs, profile);
+        } else if (hasText(profile) && dataId.contains("{profile}")) {
+            dataId = dataId.replace("{profile}", profile.trim());
         }
 
         // 如果 server-addr 不存在，无法连接
-        if (serverAddr == null || serverAddr.isBlank()) {
+        if (!hasText(serverAddr)) {
             log.warn("Nacos server-addr not found in configuration, skip fetching remote config");
             return remoteConfigs;
         }
 
         // 默认值
-        if (namespace == null || namespace.isBlank()) {
+        if (!hasText(namespace)) {
             namespace = ""; // 默认 namespace（public）
         }
-        if (group == null || group.isBlank()) {
+        if (!hasText(group)) {
             group = "DEFAULT_GROUP"; // 默认 group
         }
 
@@ -1174,7 +1280,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         try {
             Properties properties = new Properties();
             properties.put("serverAddr", serverAddr);
-            if (!namespace.isBlank()) {
+            if (hasText(namespace)) {
                 properties.put("namespace", namespace);
             }
 
@@ -1218,7 +1324,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      * @param localConfigs 待检测项目的本地配置文件（已拍平），用于读取 Apollo 连接信息
      * @return 从 Apollo 获取的配置内容（拍平后的键值对）
      */
-    private Map<String, Object> fetchFromApollo(Map<String, Object> localConfigs) throws Exception {
+    private Map<String, Object> fetchFromApollo(Map<String, Object> localConfigs, String profile) throws Exception {
         Map<String, Object> remoteConfigs = new HashMap<>();
 
         // 从待检测项目的配置文件中解析 Apollo 连接配置
@@ -1228,27 +1334,30 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         String namespace = getConfigValueFromFlatMap(localConfigs, "apollo.namespace");
 
         // 如果 app.id 不存在，尝试从应用名称获取
-        if (appId == null || appId.isBlank()) {
+        if (!hasText(appId)) {
             appId = getConfigValueFromFlatMap(localConfigs, "spring.application.name");
         }
 
         // 如果 app.id 或 meta server 不存在，无法连接
-        if (appId == null || appId.isBlank()) {
+        if (!hasText(appId)) {
             log.warn("Apollo app.id not found in configuration, skip fetching remote config");
             return remoteConfigs;
         }
 
-        if (metaServer == null || metaServer.isBlank()) {
+        if (!hasText(metaServer)) {
             log.warn("Apollo meta server not found in configuration, skip fetching remote config");
             return remoteConfigs;
         }
 
         // 默认值
-        if (cluster == null || cluster.isBlank()) {
+        if (!hasText(cluster)) {
             cluster = ConfigConsts.CLUSTER_NAME_DEFAULT; // 默认 cluster
         }
-        if (namespace == null || namespace.isBlank()) {
+        if (!hasText(namespace)) {
             namespace = ConfigConsts.NAMESPACE_APPLICATION; // 默认 namespace
+        }
+        if (hasText(profile) && ConfigConsts.NAMESPACE_APPLICATION.equalsIgnoreCase(namespace)) {
+            namespace = ConfigConsts.NAMESPACE_APPLICATION + "-" + profile.trim();
         }
 
         log.info("Fetching config from Apollo: appId={}, meta={}, cluster={}, namespace={}", 
@@ -1258,7 +1367,7 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             // 设置 Apollo 系统属性
             System.setProperty("app.id", appId);
             System.setProperty("apollo.meta", metaServer);
-            if (cluster != null && !cluster.isBlank()) {
+            if (hasText(cluster)) {
                 System.setProperty("apollo.cluster", cluster);
             }
 
@@ -1307,6 +1416,10 @@ public class BdsDetectServiceImpl implements BdsDetectService {
         return value != null ? String.valueOf(value) : null;
     }
 
+    private boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
     /**
      * 将多层 Map 递归拍平为以点号拼接的扁平键（用于解析配置中心的配置内容）
      */
@@ -1319,6 +1432,24 @@ public class BdsDetectServiceImpl implements BdsDetectService {
             } else {
                 target.put(key, value);
             }
+        }
+    }
+
+    private static class ConfigContext {
+        private final Map<String, Object> configs;
+        private final String activeProfile;
+
+        ConfigContext(Map<String, Object> configs, String activeProfile) {
+            this.configs = configs;
+            this.activeProfile = activeProfile;
+        }
+
+        Map<String, Object> getConfigs() {
+            return configs;
+        }
+
+        String getActiveProfile() {
+            return activeProfile;
         }
     }
 

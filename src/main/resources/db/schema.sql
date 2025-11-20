@@ -65,40 +65,109 @@ INSERT INTO user_info (user_id, user_name, pass_word, phone, role, create_time, 
   ('u-admin-001', 'admin', 'e10adc3949ba59abbe56e057f20f883e', '13800000000', 'ADMIN', NOW(), 'system'),
   ('u-user-001', 'user', '6ad14ba9986e3615423dfca256d04e3f', '13900000000', 'USER', NOW(), 'system');
 
-INSERT INTO baseline_rule (
-    rule_id, rule_level, check_type, component_name, match_type, match_param, create_user
-) VALUES
-      ('rule_comp_log4j', 'high', 'component', 'log4j-core', 'VERSION_RANGE', '"[2.17.0,)"', 'admin'),
-      ('rule_comp_fastjson', 'high', 'component', 'fastjson', 'VERSION_RANGE', '"[1.2.83,)"', 'admin'),
-      ('rule_comp_spring', 'medium', 'component', 'spring-boot', 'VERSION_RANGE', '"[2.7.0,3.2.0)"', 'admin');
 
-
-INSERT INTO baseline_rule (
-    rule_id, rule_level, check_type, config_key, match_type, match_param, create_user
-) VALUES
-      ('rule_cfg_log_level', 'medium', 'config', 'logging.level.root', 'IN_LIST', '["INFO","WARN","ERROR"]', 'admin'),
-      ('rule_cfg_debug', 'low', 'config', 'app.debug', 'EQUALS', '"false"', 'admin'),
-      ('rule_cfg_server_port', 'medium', 'config', 'server.port', 'RANGE', '{"min":8080,"max":9000}', 'admin'),
-      ('rule_cfg_datasource_url', 'high', 'config', 'spring.datasource.url', 'REGEX', '"jdbc:mysql://.+"', 'admin');
-
-
+-- ===========================================================
+-- 规则类型 matchParam JSON 格式专项测试数据（6 种匹配类型全覆盖）
+-- ===========================================================
 INSERT INTO baseline_rule (
     rule_id, rule_level, check_type, component_name, config_key, match_type, match_param, create_user
 ) VALUES
--- ✅ 精确匹配（配置项，要求 app.debug=false）
-('cfg_001', 'low', 'config', NULL, 'app.debug', 'EQUALS', '"false"', 'admin'),
+    -- 1) EQUALS：JSON 对象 & 简单字符串
+    ('RULE_JSON_EQ_OBJ', 'medium', 'config', 'common', 'spring.profiles.active', 'EQUALS',
+        '{"expected":"prod","caseSensitive":false}', 'qa_user'),
+    ('RULE_JSON_EQ_STR', 'low', 'config', 'common', 'app.feature.enabled', 'EQUALS',
+        '"true"', 'qa_user'),
 
--- ✅ 正则匹配（配置项，日志文件路径）
-('cfg_002', 'medium', 'config', NULL, 'logging.file.name', 'REGEX', '".*\\.log$"', 'admin'),
+    -- 2) REGEX：JSON 对象（含 flags）
+    ('RULE_JSON_REGEX_OBJ', 'medium', 'config', 'common', 'logging.file.name', 'REGEX',
+        JSON_OBJECT('pattern', '.*\\\\.log$', 'flags', 'i'), 'qa_user'),
 
--- ✅ 枚举匹配（配置项，日志级别）
-('cfg_003', 'medium', 'config', NULL, 'logging.level.root', 'IN_LIST', '["INFO","WARN","ERROR"]', 'admin'),
+    -- 3) IN_LIST：JSON 数组 + JSON 字符串（使用 JSON_QUOTE）
+    ('RULE_JSON_INLIST_ARR', 'high', 'config', 'common', 'logging.level.root', 'IN_LIST',
+        '["INFO","WARN","ERROR"]', 'qa_user'),
+    ('RULE_JSON_INLIST_STR', 'medium', 'config', 'common', 'spring.profiles.active', 'IN_LIST',
+        JSON_QUOTE('["dev","test","prod"]'), 'qa_user'),
 
--- ✅ 数值范围（配置项，端口范围）
-('cfg_004', 'medium', 'config', NULL, 'server.port', 'RANGE', '{"min":8000,"max":9000}', 'admin'),
+    -- 4) RANGE：JSON 对象 + JSON 字符串
+    ('RULE_JSON_RANGE_OBJ', 'medium', 'config', 'common', 'server.port', 'RANGE',
+        '{"min":8000,"max":9000,"inclusiveMin":true,"inclusiveMax":false}', 'qa_user'),
+    ('RULE_JSON_RANGE_STR', 'low', 'config', 'common', 'spring.threads.core', 'RANGE',
+        JSON_QUOTE('{"min":1,"max":10,"inclusiveMin":true,"inclusiveMax":true}'), 'qa_user'),
 
--- ✅ 版本范围（组件）
-('comp_001', 'high', 'component', 'log4j-core', NULL, 'VERSION_RANGE', '"[2.17.0,)"', 'admin'),
+    -- 5) VERSION_RANGE：JSON 字符串 + JSON 对象
+    ('RULE_JSON_VER_STR', 'high', 'component', 'spring-boot-starter-web', NULL, 'VERSION_RANGE',
+        '"[2.2.0,3.0.0)"', 'qa_user'),
+    ('RULE_JSON_VER_OBJ', 'medium', 'component', 'fastjson2', NULL, 'VERSION_RANGE',
+        '{"range":"[2.0.60,)"}', 'qa_user'),
 
--- ✅ 自定义匹配（配置项，自定义类型端口检测）
-('cfg_005', 'custom', 'config', NULL, 'server.port', 'CUSTOM', '{"type":"portCheck","allowRange":[8080,9000],"required":true}', 'admin');
+    -- 6) CUSTOM：JSON 对象（可扩展自定义逻辑）
+    ('RULE_JSON_CUSTOM', 'medium', 'config', 'common', 'server.port', 'CUSTOM',
+        '{"type":"portCheck","required":true,"allowRange":[8080,9000]}', 'qa_user');
+
+
+-- ===========================================================
+-- 常用组件版本 / 配置项基线示例（用于模拟真实场景）
+-- ===========================================================
+INSERT INTO baseline_rule (
+    rule_id, rule_level, check_type, component_name, config_key, match_type, match_param, create_user
+) VALUES
+    -- 组件版本：Spring Boot、MySQL、Redis 等
+    ('RULE_COMP_SBOOT_PARENT', 'high', 'component', 'spring-boot-starter-parent', NULL, 'VERSION_RANGE',
+        '"[2.7.5,3.1.0)"', 'arch_bot'),
+    ('RULE_COMP_MYSQL_DRIVER', 'medium', 'component', 'mysql-connector-java', NULL, 'VERSION_RANGE',
+        '{"range":"[8.0.28,)"}', 'arch_bot'),
+    ('RULE_COMP_REDIS_CLIENT', 'low', 'component', 'lettuce-core', NULL, 'VERSION_RANGE',
+        '"[6.2.0,)"', 'arch_bot'),
+    ('RULE_COMP_KAFKA_CLIENT', 'medium', 'component', 'kafka-clients', NULL, 'VERSION_RANGE',
+        '"[3.3.1,3.5.0)"', 'arch_bot'),
+    ('RULE_COMP_GUAVA', 'low', 'component', 'guava', NULL, 'IN_LIST',
+        '["31.1-jre","32.1.2-jre","33.0.0-jre"]', 'arch_bot'),
+    ('RULE_COMP_SENTRY', 'medium', 'component', 'sentry', NULL, 'VERSION_RANGE',
+        '"[6.0.0,7.0.0)"', 'arch_bot'),
+
+    -- 通用配置：日志、线程池、数据库、缓存等
+    ('RULE_CFG_LOG_PATTERN', 'medium', 'config', 'common', 'logging.pattern.console', 'REGEX',
+        '{"pattern":"%d{yyyy-MM-dd HH:mm:ss}.+","flags":"s"}', 'arch_bot'),
+    ('RULE_CFG_LOG_LEVEL', 'high', 'config', 'common', 'logging.level.root', 'IN_LIST',
+        '["INFO","WARN","ERROR"]', 'arch_bot'),
+    ('RULE_CFG_SERVER_PORT', 'medium', 'config', 'common', 'server.port', 'RANGE',
+        '{"min":8000,"max":8999,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_THREAD_POOL_CORE', 'low', 'config', 'common', 'spring.task.execution.pool.core-size', 'RANGE',
+        '{"min":4,"max":32,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_THREAD_POOL_MAX', 'low', 'config', 'common', 'spring.task.execution.pool.max-size', 'RANGE',
+        '{"min":8,"max":64,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_DATASOURCE_URL', 'medium', 'config', 'common', 'spring.datasource.url', 'REGEX',
+        '{"pattern":"jdbc:mysql://.+(:3306)/.+","flags":"i"}', 'arch_bot'),
+    ('RULE_CFG_DATASOURCE_DRIVER', 'medium', 'config', 'common', 'spring.datasource.driver-class-name', 'EQUALS',
+        '"com.mysql.cj.jdbc.Driver"', 'arch_bot'),
+    ('RULE_CFG_DATASOURCE_HIKARI_MIN', 'low', 'config', 'common', 'spring.datasource.hikari.minimum-idle', 'RANGE',
+        '{"min":5,"max":20,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_DATASOURCE_HIKARI_MAX', 'medium', 'config', 'common', 'spring.datasource.hikari.maximum-pool-size', 'RANGE',
+        '{"min":10,"max":50,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_REDIS_TIMEOUT', 'medium', 'config', 'common', 'spring.redis.timeout', 'RANGE',
+        '{"min":2000,"max":15000,"inclusiveMin":true,"inclusiveMax":true}', 'arch_bot'),
+    ('RULE_CFG_REDIS_SSL', 'low', 'config', 'common', 'spring.redis.ssl', 'EQUALS',
+        '"true"', 'arch_bot'),
+    ('RULE_CFG_MQ_TYPE', 'medium', 'config', 'common', 'mq.type', 'IN_LIST',
+        JSON_QUOTE('["rocketmq","kafka","rabbitmq"]'), 'arch_bot'),
+
+    -- profile 相关：保证生产环境参数
+    ('RULE_CFG_PROFILE_PROD', 'high', 'config', 'common', 'spring.profiles.active', 'EQUALS',
+        '{"expected":"prod","caseSensitive":false}', 'arch_bot'),
+    ('RULE_CFG_PROFILE_LIST', 'medium', 'config', 'common', 'spring.profiles.group.prod', 'IN_LIST',
+        JSON_QUOTE('["prod","prod,gray"]'), 'arch_bot'),
+
+    -- 安全类配置
+    ('RULE_CFG_ACTUATOR_EXPOSED', 'high', 'config', 'common', 'management.endpoints.web.exposure.include', 'IN_LIST',
+        JSON_QUOTE('["health","info","health,info"]'), 'arch_bot'),
+    ('RULE_CFG_ENDPOINTS_SECURED', 'medium', 'config', 'common', 'management.endpoints.web.exposure.exclude', 'REGEX',
+        '{"pattern":".*(env|beans).*","flags":"i"}', 'arch_bot'),
+    ('RULE_CFG_JWT_SECRET', 'high', 'config', 'common', 'security.jwt.secret', 'REGEX',
+        '{"pattern":"^[A-Za-z0-9]{32,}$","flags":""}', 'arch_bot'),
+
+    -- 自定义检查示例
+    ('RULE_CFG_CUSTOM_PORT', 'medium', 'config', 'common', 'server.port', 'CUSTOM',
+        '{"type":"portCheck","required":true,"allowRange":[8000,9000]}', 'arch_bot'),
+    ('RULE_CFG_CUSTOM_URL', 'low', 'config', 'common', 'gateway.whitelist', 'CUSTOM',
+        '{"type":"urlListCheck","required":true}', 'arch_bot');
+
