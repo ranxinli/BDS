@@ -2,6 +2,7 @@ package com.company.baseline.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.company.baseline.dto.BaselineRuleCreateRequest;
+import com.company.baseline.dto.BaselineRuleUpdateRequest;
 import com.company.baseline.entity.BaselineRule;
 
 /**
@@ -25,5 +26,20 @@ public interface RuleService {
      * @return 分页结果
      */
     Page<BaselineRule> listRules(int pageNo, int pageSize);
+
+    /**
+     * 更新基线规则。
+     *
+     * @param req 更新请求（ruleId 必填，其他字段可选）
+     * @return 更新后的规则
+     */
+    BaselineRule updateRule(BaselineRuleUpdateRequest req);
+
+    /**
+     * 删除基线规则。
+     *
+     * @param ruleId 规则ID
+     */
+    void deleteRule(String ruleId);
 }
 

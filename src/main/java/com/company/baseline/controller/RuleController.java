@@ -3,6 +3,7 @@ package com.company.baseline.controller;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.company.baseline.dto.ApiResponse;
 import com.company.baseline.dto.BaselineRuleCreateRequest;
+import com.company.baseline.dto.BaselineRuleUpdateRequest;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.service.RuleService;
 import jakarta.validation.Valid;
@@ -10,8 +11,11 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 基线规则管理控制器
  * 
- * 提供规则的创建和查询功能，适配新的表结构（使用 matchType 和 matchParam）
+ * 提供规则的创建、查询、更新和删除功能，适配新的表结构（使用 matchType 和 matchParam）
  */
 @RestController
 @RequestMapping("/api/v1/rule")
@@ -64,6 +68,34 @@ public class RuleController {
             @Min(value = 1, message = "每页大小必须大于等于1") 
             @Max(value = 100, message = "每页大小不能超过100") Integer pageSize) {
         return ApiResponse.ok(ruleService.listRules(pageNo, pageSize));
+    }
+
+    /**
+     * 更新基线规则
+     * 
+     * 请求参数说明：
+     * - ruleId: 必填，要更新的规则ID
+     * - 其他字段可选，只更新提供的字段
+     * 
+     * @param req 更新规则请求
+     * @return 更新后的规则对象
+     */
+    @PutMapping("/update")
+    public ApiResponse<BaselineRule> update(@Valid @RequestBody BaselineRuleUpdateRequest req) {
+        BaselineRule updated = ruleService.updateRule(req);
+        return ApiResponse.ok(updated);
+    }
+
+    /**
+     * 删除基线规则
+     * 
+     * @param ruleId 规则ID（路径参数）
+     * @return 删除成功响应
+     */
+    @DeleteMapping("/{ruleId}")
+    public ApiResponse<String> delete(@PathVariable("ruleId") String ruleId) {
+        ruleService.deleteRule(ruleId);
+        return ApiResponse.ok("删除成功");
     }
 
 

@@ -91,10 +91,10 @@ public class BdsDetectServiceImpl implements BdsDetectService {
      */
     @Override
     public DetectResponse detect(String gitPath, String branch, String profile) {
-        String auditId = "audit-" + System.currentTimeMillis();
-        String projectId = UUID.randomUUID().toString();
+        String auditId = IdWorker.getIdStr();
         Path workDir = null;
         boolean isTempDir = false; // 标记是否为临时目录，只有临时目录才需要删除
+        String projectId = IdWorker.getIdStr();
         try {
             // 1) 准备仓库目录（可能是克隆出来的临时目录，也可能是传入的本地路径）
             RepoPathInfo repoInfo = prepareRepo(gitPath, branch);
@@ -691,11 +691,14 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
     /**
      * 持久化检测结果到数据库
+     * 
+     * 使用雪花算法生成主键ID（IdWorker.getIdStr()）
      */
     private String persistDetectionResults(String projectId, String auditId, String riskLevel,
                                           List<Map<String, Object>> detectedComponents,
                                           List<Map<String, Object>> violations) {
-        String resultId = IdWorker.get32UUID();
+        // 使用雪花算法生成 resultId
+        String resultId = IdWorker.getIdStr();
         DetectionResult result = new DetectionResult();
         result.setResultId(resultId);
         result.setProjectId(projectId);
@@ -709,7 +712,8 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
         for (Map<String, Object> comp : detectedComponents) {
             DetectedComponent dc = new DetectedComponent();
-            dc.setComponentId(IdWorker.get32UUID());
+            // 使用雪花算法生成 componentId
+            dc.setComponentId(IdWorker.getIdStr());
             dc.setProjectId(projectId);
             dc.setComponentName(String.valueOf(comp.get("name")));
             dc.setVersion(String.valueOf(comp.get("version")));
@@ -720,7 +724,8 @@ public class BdsDetectServiceImpl implements BdsDetectService {
 
         for (Map<String, Object> v : violations) {
             ViolationDetail detail = new ViolationDetail();
-            detail.setDetailId(IdWorker.get32UUID());
+            // 使用雪花算法生成 detailId
+            detail.setDetailId(IdWorker.getIdStr());
             detail.setResultId(resultId);
             detail.setRuleId(String.valueOf(v.get("ruleId")));
             detail.setConfigKey(String.valueOf(v.get("configKey")));
