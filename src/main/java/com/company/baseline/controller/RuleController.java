@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.company.baseline.dto.ApiResponse;
 import com.company.baseline.dto.BaselineRuleCreateRequest;
 import com.company.baseline.dto.BaselineRuleUpdateRequest;
+import com.company.baseline.dto.BaselineRuleBatchDeleteRequest;
+import com.company.baseline.dto.BaselineRuleFilterRequest;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.service.RuleService;
 import jakarta.validation.Valid;
@@ -96,6 +98,40 @@ public class RuleController {
     public ApiResponse<String> delete(@PathVariable("ruleId") String ruleId) {
         ruleService.deleteRule(ruleId);
         return ApiResponse.ok("删除成功");
+    }
+
+    /**
+     * 批量删除基线规则
+     * 
+     * 请求参数说明：
+     * - ruleIds: 必填，规则ID列表（数组）
+     * 
+     * @param req 批量删除请求
+     * @return 删除成功响应，包含删除的数量
+     */
+    @PostMapping("/batch-delete")
+    public ApiResponse<String> batchDelete(@Valid @RequestBody BaselineRuleBatchDeleteRequest req) {
+        int deletedCount = ruleService.batchDeleteRules(req);
+        return ApiResponse.ok("成功删除 " + deletedCount + " 条规则");
+    }
+
+    /**
+     * 条件筛选规则列表（分页）
+     * 
+     * 请求参数说明（所有字段都是可选的）：
+     * - level: 规则级别（high/medium/low）
+     * - type: 检查类型（component/config）
+     * - component: 组件名称（artifactId）
+     * - matchType: 匹配类型（EQUALS/REGEX/IN_LIST/RANGE/VERSION_RANGE/CUSTOM）
+     * - pageNo: 页码，默认为1
+     * - pageSize: 每页大小，默认为10，最大100
+     * 
+     * @param req 筛选请求
+     * @return 分页规则列表
+     */
+    @PostMapping("/filter")
+    public ApiResponse<Page<BaselineRule>> filter(@RequestBody BaselineRuleFilterRequest req) {
+        return ApiResponse.ok(ruleService.filterRules(req));
     }
 
 

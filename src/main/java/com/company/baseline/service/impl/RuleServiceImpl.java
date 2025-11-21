@@ -7,13 +7,17 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.company.baseline.context.RequestUserContext;
 import com.company.baseline.dto.BaselineRuleCreateRequest;
 import com.company.baseline.dto.BaselineRuleUpdateRequest;
+import com.company.baseline.dto.BaselineRuleBatchDeleteRequest;
+import com.company.baseline.dto.BaselineRuleFilterRequest;
 import com.company.baseline.entity.BaselineRule;
 import com.company.baseline.exception.BusinessException;
 import com.company.baseline.exception.ErrorCode;
 import com.company.baseline.mapper.BaselineRuleMapper;
 import com.company.baseline.service.RuleService;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -278,6 +282,101 @@ public class RuleServiceImpl implements RuleService {
         }
 
         log.info("Deleted baseline rule: ruleId={}", ruleId);
+    }
+
+    @Override
+    public int batchDeleteRules(BaselineRuleBatchDeleteRequest req) {
+        // 1. 验证请求参数
+        if (req == null || req.getRuleIds() == null || req.getRuleIds().isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "规则ID列表不能为空");
+        }
+
+        List<String> ruleIds = req.getRuleIds();
+        
+        // 2. 过滤掉空值
+        ruleIds = ruleIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .collect(java.util.stream.Collectors.toList());
+
+        if (ruleIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "规则ID列表不能为空");
+        }
+
+        // 3. 检查所有规则是否存在
+        List<BaselineRule> existingRules = ruleMapper.selectBatchIds(ruleIds);
+        if (existingRules.size() != ruleIds.size()) {
+            Set<String> existingIds = existingRules.stream()
+                    .map(BaselineRule::getRuleId)
+                    .collect(java.util.stream.Collectors.toSet());
+            List<String> notFoundIds = ruleIds.stream()
+                    .filter(id -> !existingIds.contains(id))
+                    .collect(java.util.stream.Collectors.toList());
+            throw new BusinessException(ErrorCode.NOT_FOUND, 
+                    "部分规则不存在: " + String.join(", ", notFoundIds));
+        }
+
+        // 4. 执行批量删除
+        LambdaQueryWrapper<BaselineRule> wrapper = new LambdaQueryWrapper<BaselineRule>()
+                .in(BaselineRule::getRuleId, ruleIds);
+        int deleted = ruleMapper.delete(wrapper);
+        
+        if (deleted <= 0) {
+            throw new BusinessException(ErrorCode.RULE_ERROR, 
+                    "批量删除规则失败");
+        }
+
+        log.info("Batch deleted {} baseline rules: ruleIds={}", deleted, ruleIds);
+        return deleted;
+    }
+
+    @Override
+    public Page<BaselineRule> filterRules(BaselineRuleFilterRequest req) {
+        // 1. 设置默认分页参数
+        int pageNo = (req.getPageNo() != null && req.getPageNo() > 0) ? req.getPageNo() : 1;
+        int pageSize = (req.getPageSize() != null && req.getPageSize() > 0) ? req.getPageSize() : 10;
+        
+        // 限制每页最大数量
+        if (pageSize > 100) {
+            pageSize = 100;
+        }
+
+        // 2. 构建动态查询条件
+        LambdaQueryWrapper<BaselineRule> wrapper = new LambdaQueryWrapper<BaselineRule>();
+        
+        // 筛选规则级别（level）
+        if (req.getLevel() != null && !req.getLevel().isBlank()) {
+            wrapper.eq(BaselineRule::getRuleLevel, req.getLevel().trim());
+        }
+        
+        // 筛选检查类型（type -> checkType）
+        if (req.getType() != null && !req.getType().isBlank()) {
+            wrapper.eq(BaselineRule::getCheckType, req.getType().trim());
+        }
+        
+        // 筛选组件名称（component -> componentName），支持模糊查询
+        if (req.getComponent() != null && !req.getComponent().isBlank()) {
+            String component = req.getComponent().trim();
+            wrapper.like(BaselineRule::getComponentName, component);
+        }
+        
+        // 筛选匹配类型（matchType）
+        if (req.getMatchType() != null && !req.getMatchType().isBlank()) {
+            wrapper.eq(BaselineRule::getMatchType, req.getMatchType().trim());
+        }
+        
+        // 3. 设置排序（按检查类型降序，然后按规则ID升序）
+        wrapper.orderByDesc(BaselineRule::getCheckType)
+               .orderByAsc(BaselineRule::getRuleId);
+        
+        // 4. 执行分页查询
+        Page<BaselineRule> page = new Page<>(pageNo, pageSize);
+        Page<BaselineRule> result = ruleMapper.selectPage(page, wrapper);
+        
+        log.debug("Filtered rules: pageNo={}, pageSize={}, total={}, filters={}", 
+                pageNo, pageSize, result.getTotal(), req);
+        
+        return result;
     }
 }
 
