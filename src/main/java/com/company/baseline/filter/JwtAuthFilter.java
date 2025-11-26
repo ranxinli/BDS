@@ -41,7 +41,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             "/**/login",          // 登录接口
             "/**/register",       // 注册接口
             "/public/**",         // 所有公共接口
-            "/swagger-ui/**"      // Swagger 文档接口（如果有）
+            "/swagger-ui/**",      // Swagger 文档接口（如果有）
+            "/**/bds/**"      // 检测接口
     );
 
     @Override

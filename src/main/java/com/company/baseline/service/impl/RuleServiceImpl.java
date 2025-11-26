@@ -133,7 +133,7 @@ public class RuleServiceImpl implements RuleService {
     public Page<BaselineRule> listRules(int pageNo, int pageSize) {
         Page<BaselineRule> page = new Page<>(pageNo, pageSize);
         LambdaQueryWrapper<BaselineRule> wrapper = new LambdaQueryWrapper<BaselineRule>()
-                .orderByDesc(BaselineRule::getCheckType);
+                .orderByDesc(BaselineRule::getRuleId);
         Page<BaselineRule> baselineRulePage = ruleMapper.selectPage(page, wrapper);
         return baselineRulePage;
     }

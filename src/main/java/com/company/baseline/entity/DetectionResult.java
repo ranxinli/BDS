@@ -24,7 +24,14 @@ public class DetectionResult {
     private LocalDateTime detectTime;
     private String triggerUser;
     private String triggerType;
-
+    /**
+     * Git路径（用于历史记录查询）
+     */
+    private String gitPath;
+    /**
+     * 分支名（用于历史记录查询）
+     */
+    private String branch;
 
 }
 

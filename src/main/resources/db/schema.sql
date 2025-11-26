@@ -36,8 +36,14 @@ CREATE TABLE detection_result (
   risk_level VARCHAR(16) COMMENT '整体风险等级（high/medium/low/none）',
   detect_time DATETIME COMMENT '检测时间',
   trigger_user VARCHAR(64) COMMENT '触发用户',
-  trigger_type VARCHAR(32) COMMENT '触发类型（如 CI/Manual）'
+  trigger_type VARCHAR(32) COMMENT '触发类型（如 CI/Manual）',
+  git_path VARCHAR(500) COMMENT 'Git路径（用于历史记录查询）',
+  branch VARCHAR(100) COMMENT '分支名（用于历史记录查询）'
 );
+
+-- 添加索引以优化查询性能
+CREATE INDEX idx_git_path ON detection_result(git_path);
+CREATE INDEX idx_detect_time ON detection_result(detect_time);
 
 CREATE TABLE violation_detail (
   detail_id VARCHAR(64) PRIMARY KEY COMMENT '违规明细ID',

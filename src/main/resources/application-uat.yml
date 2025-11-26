@@ -31,4 +31,8 @@ baseline:
   detect:
     # UAT 环境临时目录
     temp-dir: ${TEMP_DIR:/var/tmp/baseline-detect-uat}
+    # 检测服务基础URL（用于生成详情链接的完整URL，包含域名和端口）
+    # 例如：https://bds-uat.company.com
+    # 如果未配置，则使用相对路径
+    base-url: ${BASELINE_BASE_URL:}
 
